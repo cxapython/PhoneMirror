@@ -73,9 +73,7 @@ final class IOSGameMode: ObservableObject {
             return
         }
         NSCursor.hide()
-        hid = controller
-        input = HIDGameInput(layout: layout, picture: size)
-        mode = .playing
+        attachInput(controller, size: size)
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(16))
@@ -83,6 +81,13 @@ final class IOSGameMode: ObservableObject {
                 self?.flushMotion()
             }
         }
+    }
+
+    // Keep event routing independent of AppKit cursor capture and the motion timer.
+    func attachInput(_ controller: IOSHIDControl, size: CGSize) {
+        hid = controller
+        input = HIDGameInput(layout: layout, picture: size)
+        mode = .playing
     }
 
     func exit() {
