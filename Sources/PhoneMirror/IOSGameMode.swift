@@ -90,6 +90,16 @@ final class IOSGameMode: ObservableObject {
         mode = .playing
     }
 
+    // A 180° flip does not resize the USB frame. The controller has lifted
+    // the previous contacts; discard queued motion without unlocking the mouse.
+    func resetAfterRotation(size: CGSize) {
+        guard mode == .playing else { return }
+        input = HIDGameInput(layout: layout, picture: size)
+        delta = .zero
+        scroll = 0
+        liftAt = nil
+    }
+
     func exit() {
         if mode == .editing { save() }
         guard mode != .idle else { return }

@@ -3,12 +3,15 @@ import Foundation
 public struct AndroidAppPackage: Identifiable, Sendable, Equatable {
     public let id: String
 
+    static func valid(_ name: String) -> Bool {
+        name.utf8.count <= 255 && name.wholeMatch(of: #/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/#) != nil
+    }
+
     static func parse(_ output: String) -> [Self] {
-        let name = #/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/#
         let packages = output.split(whereSeparator: \.isNewline).compactMap { line -> String? in
             guard line.hasPrefix("package:") else { return nil }
             let id = String(line.dropFirst("package:".count))
-            return id.utf8.count <= 255 && id.wholeMatch(of: name) != nil ? id : nil
+            return valid(id) ? id : nil
         }
         return Set(packages).sorted().map { Self(id: $0) }
     }
@@ -65,7 +68,7 @@ extension DeviceScanner {
         }
     }
 
-    private func appsTool(for device: Device) throws -> String {
+    func appsTool(for device: Device) throws -> String {
         guard device.platform == .android, device.connection == .connected else {
             throw CommandError.failed("请选择已连接并授权的 Android 设备")
         }

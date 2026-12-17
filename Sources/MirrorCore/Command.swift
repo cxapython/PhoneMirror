@@ -39,7 +39,7 @@ enum CommandError: LocalizedError, Equatable {
 
 enum Command {
     // Files avoid waiting on inherited pipe descriptors (adb may start a daemon).
-    static func run(_ executable: String, _ arguments: [String], timeout: TimeInterval = 4, maximumOutput: Int = 1_048_576, sampleUntilDeadline: Bool = false) throws -> CommandOutput {
+    static func run(_ executable: String, _ arguments: [String], timeout: TimeInterval = 4, maximumOutput: Int = 1_048_576, sampleUntilDeadline: Bool = false, inputLine: String? = nil) throws -> CommandOutput {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("phone-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -55,11 +55,18 @@ enum Command {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        process.standardInput = FileHandle.nullDevice
+        // Pairing secrets never appear in process arguments or temporary files.
+        let input = inputLine.map { _ in Pipe() }
+        process.standardInput = input?.fileHandleForReading ?? FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = errors
         process.terminationHandler = { _ in finished.signal() }
         try Task.checkCancellation()
+        if let input, let inputLine {
+            guard inputLine.utf8.count <= 256 else { throw CommandError.failed("输入过长") }
+            try input.fileHandleForWriting.write(contentsOf: Data((inputLine + "\n").utf8))
+            try input.fileHandleForWriting.close()
+        }
         try process.run()
         let deadline = DispatchTime.now() + timeout
         var reachedSampleDeadline = false

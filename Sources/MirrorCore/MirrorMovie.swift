@@ -13,7 +13,7 @@ public actor MirrorMovie {
     private let staging: URL
     private var last: CMTime = .invalid
 
-    public init(destination: URL, first: CVPixelBuffer) throws {
+    public init(destination: URL, first: CVPixelBuffer, mbps: Int = 0) throws {
         self.destination = destination
         let temp = destination.deletingLastPathComponent().appendingPathComponent(".phone-\(UUID()).mov")
         staging = temp
@@ -22,9 +22,11 @@ public actor MirrorMovie {
         guard width > 0, height > 0 else { throw CommandError.failed("画面尺寸无效。") }
         canvas = CGRect(x: 0, y: 0, width: width, height: height)
         writer = try AVAssetWriter(outputURL: temp, fileType: .mov)
-        input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        var output: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height
-        ])
+        ]
+        if (1...80).contains(mbps) { output[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: mbps * 1_000_000] }
+        input = AVAssetWriterInput(mediaType: .video, outputSettings: output)
         input.expectsMediaDataInRealTime = true
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,

@@ -1,6 +1,17 @@
 import AVFoundation
 import Foundation
 
+public enum AndroidAudioRoute: String, Sendable, CaseIterable {
+    case mac = "仅 Mac", both = "手机和 Mac"
+
+    var options: [String] {
+        switch self {
+        case .mac: return ["audio_codec=raw", "audio_source=output"]
+        case .both: return ["audio_codec=raw", "audio_source=playback", "audio_dup=true"]
+        }
+    }
+}
+
 enum MirrorAudioError: LocalizedError {
     case unavailable, invalidStream, output
 

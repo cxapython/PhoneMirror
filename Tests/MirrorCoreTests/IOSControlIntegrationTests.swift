@@ -113,6 +113,63 @@ final class IOSControlIntegrationTests: XCTestCase {
         XCTAssertNil(IOSHIDControl.record([CGPoint(x: -0.1, y: 0)]))
     }
 
+    @MainActor func testClipboardReplyAfterReadyUsesSeparateBinaryChannel() async throws {
+        let tool = try fixture(#"""
+        echo READY
+        /bin/dd bs=1 count=9 of="$0.frames" 2>/dev/null
+        printf 'C'
+        echo 'ORIENTATION LEFT' >&2
+        printf 'P\010\000中\n🍎'
+        exec /bin/cat >> "$0.frames"
+        """#)
+        let hid = IOSHIDControl()
+        let got = expectation(description: "framed reply")
+        let orientation = expectation(description: "independent event")
+        hid.onEvent = { event in if event == .orientation(.portLeft) { orientation.fulfill() } }
+        try await hid.start(helper: tool, serial: "fixture") {}
+        XCTAssertTrue(hid.readClipboard(.copy) { result in
+            XCTAssertEqual(result, .text("中\n🍎"))
+            got.fulfill()
+        })
+        XCTAssertFalse(hid.readClipboard(.cut) { _ in XCTFail("concurrent read") })
+        await fulfillment(of: [got, orientation], timeout: 3)
+        XCTAssertTrue(hid.selectAll())
+        await hid.disconnect()
+        XCTAssertFalse(hid.readClipboard(.current) { _ in XCTFail("disconnected") })
+        let data = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
+        XCTAssertEqual(data, Data([0x35,1]) + Data(count: 7) + Data([0x36]) + Data(count: 8))
+    }
+
+    func testHIDEventFraming() {
+        var parser = IOSHIDEventReader()
+        XCTAssertEqual(parser.read(Data("ORIENTATION L".utf8)), [])
+        XCTAssertEqual(parser.read(Data("EFT\nnoise\nORIENTATION RIGHT\nDIMMED\n".utf8)),
+                       [.orientation(.portLeft), .orientation(.portRight), .dimmed(true)])
+        XCTAssertEqual(parser.read(Data(repeating: 65, count: 8000)), [])
+        XCTAssertEqual(parser.read(Data("CLIP_READY\nKEYBOARD_ERROR\nCLIP_ERROR\nBRIGHTENED\n".utf8)),
+                       [.keyboardError, .clipboardError, .dimmed(false)])
+    }
+
+    @MainActor func testHIDStatusDoesNotInterfereWithReady() async throws {
+        let tool = try fixture("""
+        echo 'ORIENTATION LEFT' >&2
+        echo READY
+        echo 'ORIENTATION RIGHT' >&2
+        exec /bin/cat >/dev/null
+        """)
+        let controller = IOSHIDControl()
+        let done = expectation(description: "orientation updates")
+        var received = [IOSHIDEvent]()
+        controller.onEvent = { event in
+            received.append(event)
+            if received.count == 2 { done.fulfill() }
+        }
+        try await controller.start(helper: tool, serial: "selected") {}
+        await fulfillment(of: [done], timeout: 2)
+        await controller.disconnect()
+        XCTAssertEqual(received, [.orientation(.portLeft), .orientation(.portRight)])
+    }
+
     func testHIDLandscapeMapping() {
         let wide = CGSize(width: 2556, height: 1179)
         let tall = CGSize(width: 1179, height: 2556)

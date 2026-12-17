@@ -1,18 +1,21 @@
 //! Private one-device child of the mirror window. No host listener or installation.
+mod accessories;
+use accessories::{Input, Keyboard};
+mod transport;
+use transport::Link;
+mod video;
+use idevice::tcp::handle::UdpSocketHandle;
 mod ddi;
+mod phone;
 mod streams;
 use idevice::{
-    IdeviceService, ReadWrite, RsdService,
+    ReadWrite, RsdService,
     core_device::{
         CallInfoBlob, DIGITIZER_SURFACE_MAIN_TOUCHSCREEN, DisplayServiceClient, RtpPacket,
         TouchscreenContact, UniversalHidServiceClient, build_screen_audio_offer,
         build_screen_video_offer, build_start_audio_parameters, build_start_video_parameters,
         is_rtcp,
     },
-    core_device_proxy::CoreDeviceProxy,
-    rsd::RsdHandshake,
-    tcp::handle::UdpSocketHandle,
-    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
 };
 use std::{io::Read, time::Duration};
 use tokio::time::timeout;
@@ -25,54 +28,48 @@ struct Session {
     audio: UdpSocketHandle,
     video: UdpSocketHandle,
     hid: Hid,
+    link: Link,
+    picture: Option<video::Video>,
 }
 
 async fn open(
     serial: &str,
     mode: &str,
+    endpoints: &[String],
+    rate: Option<u32>,
     confirmed: Option<&str>,
     owned: &mut Option<streams::OwnedStream>,
     folder: Option<(&std::path::Path, &str)>,
 ) -> Result<Option<Session>> {
-    let mut mux = UsbmuxdConnection::default().await?;
-    let device = mux
-        .get_devices()
-        .await?
-        .into_iter()
-        .find(|d| d.connection_type == Connection::Usb && d.udid.eq_ignore_ascii_case(serial))
-        .ok_or("USB")?;
-    let provider = device.to_provider(UsbmuxdAddr::default(), "PhoneMirror");
-    let proxy = CoreDeviceProxy::connect(&provider)
-        .await
-        .map_err(|_| "PAIR")?;
-    let port = proxy.tunnel_info().server_rsd_port;
-    let mut io = proxy.create_software_tunnel()?.to_async_handle();
-    let mut rsd = RsdHandshake::new(io.connect(port).await?).await?;
-    if matches!(mode, "--ddi-info" | "--prepare-ddi") {
-        ddi::prepare(&provider, &mut io, &mut rsd, folder).await?;
-        return Ok(None);
+    let mut link = Link::open(serial, endpoints).await?;
+    {
+        let Link(io, rsd) = &mut link;
+        if matches!(mode, "--ddi-info" | "--prepare-ddi") {
+            ddi::prepare(&phone::usb(serial).await?, io, rsd, folder).await?;
+            return Ok(None);
+        }
+        match (
+            rsd.services
+                .contains_key(DisplayServiceClient::rsd_service_name().as_ref()),
+            rsd.services
+                .contains_key(UniversalHidServiceClient::rsd_service_name().as_ref()),
+        ) {
+            (false, false) => return Err("NO_SERVICES".into()),
+            (false, true) => return Err("NO_DISPLAY".into()),
+            (true, false) => return Err("NO_HID".into()),
+            _ => (),
+        }
     }
-    match (
-        rsd.services
-            .contains_key(DisplayServiceClient::rsd_service_name().as_ref()),
-        rsd.services
-            .contains_key(UniversalHidServiceClient::rsd_service_name().as_ref()),
-    ) {
-        (false, false) => return Err("NO_SERVICES".into()),
-        (false, true) => return Err("NO_DISPLAY".into()),
-        (true, false) => return Err("NO_HID".into()),
-        _ => (),
-    }
-    let mut display = DisplayServiceClient::connect_rsd(&mut io, &mut rsd).await?;
+    let mut display = link.service::<DisplayServiceClient<_>>().await?;
     display.get_media_support_info().await?;
     if mode == "--check" {
         return Ok(None);
     }
     streams::ensure_idle(&mut display, confirmed).await?;
-    let audio = io.bind_udp(0).await?;
-    let video = io.bind_udp(0).await?;
-    let host = io.host_ip().to_string();
-    let peer = io.peer_ip().to_string();
+    let audio = link.0.bind_udp(0).await?;
+    let video = link.0.bind_udp(0).await?;
+    let host = link.0.host_ip().to_string();
+    let peer = link.0.peer_ip().to_string();
     // Compatible offer profile from idevice/tools/src/coredevice_stream.rs (MIT).
     let profile = CallInfoBlob {
         call_id: 0,
@@ -86,10 +83,10 @@ async fn open(
     let id = Uuid::new_v4();
     let call = || Uuid::new_v4().to_string().to_uppercase();
     let sound = build_screen_audio_offer(&call(), &profile)?;
-    let picture = build_screen_video_offer(&call(), &profile, Uuid::new_v4().as_u128() as u32)?;
+    let ssrc = Uuid::new_v4().as_u128() as u32;
+    let picture = build_screen_video_offer(&call(), &profile, ssrc)?;
     let display = &mut owned.insert(streams::OwnedStream { display, id }).display;
-    // CoreDevice negotiates audio first. Neither payload is recorded or forwarded:
-    // AVFoundation remains the single source for rendering, recording and playback.
+    // CoreDevice requires audio first. The USB viewer stays on AVFoundation.
     display
         .start_media_stream(build_start_audio_parameters(
             &host,
@@ -115,15 +112,20 @@ async fn open(
         ))
         .await
         .map_err(|_| "STREAM")?;
+    let mut picture = rate.map(|rate| video::Video::new(ssrc, rate)).transpose()?;
     loop {
-        let data = video.recv().await?.data;
+        let packet = video.recv().await?;
+        let data = packet.data;
+        if let Some(p) = &mut picture {
+            p.feed(&video, &data, packet.source_port).await?;
+        }
         if !is_rtcp(&data)
             && RtpPacket::parse(&data).is_some_and(|p| p.version == 2 && !p.payload.is_empty())
         {
             break;
         }
     }
-    let mut hid = UniversalHidServiceClient::connect_rsd(&mut io, &mut rsd).await?;
+    let mut hid = link.service::<Hid>().await?;
     if !hid
         .list_connected_services()
         .await?
@@ -137,6 +139,8 @@ async fn open(
         audio,
         video,
         hid,
+        link,
+        picture,
     }))
 }
 
@@ -179,11 +183,11 @@ fn decode(record: &[u8], active: &[TouchscreenContact]) -> Result<Vec<Touchscree
     Ok(contacts)
 }
 
-fn read_input() -> tokio::sync::mpsc::Receiver<[u8; 21]> {
+fn read_input() -> tokio::sync::mpsc::Receiver<Input> {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
-        while let Ok(record) = read_frame(&mut stdin) {
+        while let Ok(record) = Input::read(&mut stdin) {
             if tx.blocking_send(record).is_err() {
                 break;
             }
@@ -192,30 +196,71 @@ fn read_input() -> tokio::sync::mpsc::Receiver<[u8; 21]> {
     rx
 }
 
-async fn control(
-    mut session: Session,
-    mut rx: tokio::sync::mpsc::Receiver<[u8; 21]>,
-) -> Result<()> {
+async fn control(mut session: Session, mut rx: tokio::sync::mpsc::Receiver<Input>) -> Result<()> {
     let mut active = Vec::new();
+    let mut keyboard = Keyboard::default();
+    let mut clipboard = tokio::task::JoinSet::new();
+    let orientation = tokio::task::spawn_local(session.link.clone().watch_orientation());
+    let (dim, changes) = tokio::sync::watch::channel(false);
+    let brightness = tokio::task::spawn_local(session.link.clone().run_brightness(changes));
     println!("READY {}", session.id);
     let result:Result<()> = async {
         let mut last = tokio::time::Instant::now();
         loop {
             tokio::select! {
                 frame=rx.recv()=>{
-                    let Some(record)=frame else {return Ok(())};
+                    let record = match frame {
+                        None => return Ok(()),
+                        Some(Input::Touch(record)) => record,
+                        Some(Input::Button(code)) => {
+                            // Eject toggles the on-screen keyboard only with a hardware keyboard attached.
+                            if code == 0xb8 && !matches!(timeout(Duration::from_secs(2), keyboard.ensure(&mut session.hid)).await, Ok(Ok(_))) {
+                                eprintln!("KEYBOARD_ERROR");
+                                continue;
+                            }
+                            session.link.button(code).await;
+                            continue;
+                        }
+                        Some(Input::Dim(value)) => { let _ = dim.send(value); continue; }
+                        Some(Input::Keys(keys)) => { keyboard.update(&mut session.hid, keys, None).await; continue; }
+                        Some(Input::EndKeyboard) => { keyboard.close(&mut session.hid).await; continue; }
+                        Some(Input::Shortcut(code)) => {
+                            keyboard.update(&mut session.hid, vec![], Some(code)).await;
+                            continue;
+                        }
+                        Some(Input::ReadClipboard(key)) => {
+                            if key.is_some() && !keyboard.update(&mut session.hid, vec![], key).await {
+                                accessories::clipboard_reply(&mut std::io::stdout().lock(), None)?;
+                            } else {
+                                clipboard.spawn_local(session.link.clone().read_clipboard(key.is_some()));
+                            }
+                            continue;
+                        }
+                        Some(Input::Clipboard(text)) => {
+                            clipboard.spawn_local(session.link.clone().write_clipboard(text));
+                            continue;
+                        }
+                    };
                     let points=decode(&record,&active)?;
                     if points.is_empty() {continue;}
                     active.clone_from(&points);
                     timeout(Duration::from_secs(1),session.hid.send_multitouch(&points,None)).await??;
                     active.retain(|p| p.touching);
                 },
-                video=session.video.recv()=>{video?;last=tokio::time::Instant::now();},
+                _=clipboard.join_next(), if !clipboard.is_empty()=>{},
+                video=session.video.recv()=>{
+                    let data=video?;
+                    if let Some(p)=&mut session.picture {p.feed(&session.video,&data.data,data.source_port).await?;}
+                    last=tokio::time::Instant::now();
+                },
                 audio=session.audio.recv()=>{audio?;},
                 _=tokio::time::sleep_until(last+Duration::from_secs(15))=>return Err("STREAM".into()),
             }
         }
     }.await;
+    orientation.abort();
+    clipboard.abort_all();
+    drop(dim);
     if !active.is_empty() {
         let up = decode(&[0; 9], &active)?;
         let _ = timeout(
@@ -224,6 +269,8 @@ async fn control(
         )
         .await;
     }
+    keyboard.close(&mut session.hid).await;
+    let _ = brightness.await;
     result
 }
 
@@ -242,8 +289,52 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    if args.len() >= 3
+        && matches!(
+            args[1].as_str(),
+            "--wifi-info"
+                | "--wifi-enable"
+                | "--wifi-disable"
+                | "--wifi-forget"
+                | "--sharing"
+                | "--upload"
+        )
+    {
+        return match phone::command(&args).await {
+            Ok(()) => 0.into(),
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    match e.to_string().as_str() {
+                        "EXISTS" => "手机已有同名文件，未覆盖。",
+                        "USB" => "请连接 USB 并解锁 iPhone。",
+                        "WIFI_KEY" => "无法访问 Mac 钥匙串中的无线配对记录。",
+                        "WIFI_SETUP" => "未完成 USB 无线配对，请解锁手机并确认信任。",
+                        _ => "操作未完成，请检查设备信任、开发者模式和应用的文件共享权限。",
+                    }
+                );
+                1.into()
+            }
+        };
+    }
     let mut confirmed = None;
+    let mut endpoints: &[String] = &[];
+    let mut rate = None;
     let folder = match args.as_slice() {
+        [_, mode, _, mbps, services @ ..]
+            if (mode == "--wifi-mirror"
+                && !services.is_empty()
+                && services.len() % 3 == 0
+                && services.len() <= 192)
+                || (mode == "--usb-video" && services.is_empty()) =>
+        {
+            let Ok(bps @ 0..=80) = mbps.parse::<u32>() else {
+                return 2.into();
+            };
+            rate = Some(bps);
+            endpoints = services;
+            None
+        }
         [_, mode, _] if matches!(mode.as_str(), "--check" | "--control" | "--ddi-info") => None,
         [_, mode, _, fingerprint]
             if mode == "--release-and-control"
@@ -263,11 +354,14 @@ async fn main() -> std::process::ExitCode {
     };
     let deadline = if folder.is_some() { 100 } else { 18 };
     let mut owned = None;
-    let controlling = matches!(args[1].as_str(), "--control" | "--release-and-control");
+    let controlling =
+        rate.is_some() || matches!(args[1].as_str(), "--control" | "--release-and-control");
     let mut input = controlling.then(read_input);
     let handshake = timeout(
         Duration::from_secs(deadline),
-        open(&args[2], &args[1], confirmed, &mut owned, folder),
+        open(
+            &args[2], &args[1], endpoints, rate, confirmed, &mut owned, folder,
+        ),
     );
     // Swift closes stdin on cancellation. No contact is valid before READY.
     let opened = if let Some(rx) = &mut input {
@@ -280,7 +374,11 @@ async fn main() -> std::process::ExitCode {
         handshake.await
     };
     let result = match opened {
-        Ok(Ok(Some(session))) => control(session, input.expect("control input")).await,
+        Ok(Ok(Some(session))) => {
+            tokio::task::LocalSet::new()
+                .run_until(control(session, input.expect("control input")))
+                .await
+        }
         Ok(Ok(None)) => {
             if args[1] == "--check" {
                 println!("AVAILABLE");
@@ -302,6 +400,9 @@ async fn main() -> std::process::ExitCode {
             match reason.as_str() {
                 s if s.starts_with("BUSY ") => s,
                 s @ ("USB"
+                | "WIFI"
+                | "WIFI_KEY"
+                | "WIFI_MISSING"
                 | "PAIR"
                 | "NO_SERVICES"
                 | "NO_DISPLAY"

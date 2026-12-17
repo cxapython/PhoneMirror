@@ -4,38 +4,59 @@ import AVFoundation
 import SwiftUI
 
 @MainActor
-private final class AndroidMirrorModel: ObservableObject {
-    @Published private(set) var codec = MirrorVideoCodec.h264
+final class AndroidMirrorModel: ObservableObject {
+    @Published private(set) var profile: AndroidVideoSettings
+    let app: String?
+    var codec: MirrorVideoCodec { profile.codec }
+    var quality: MirrorQuality { profile.quality }
     @Published private(set) var fellBack = false
-    @Published private(set) var quality = MirrorQuality.balanced
     @Published private(set) var size: AndroidMirrorSize?
     @Published private(set) var error: String?
     @Published private(set) var inputAvailable = true
     @Published private(set) var inputEnabled = false
+    @Published private(set) var waitingForUSB = false
+    private var reconnect: Task<Void, Never>?
+    @Published private(set) var typing = false
+    @Published private(set) var displayOffRequested = false
+    @Published private(set) var inputHint: String?
+    @Published var audioRoute: AndroidAudioRoute = .mac
+    let canDuplicateAudio: Bool
     @Published private(set) var audioState = AndroidMirrorAudioState.off
     var audioEnabled: Bool { audioState == .starting || audioState == .playing }
     var audioError: String? {
-        if case let .unavailable(message) = audioState { return message }
+        if case let .unavailable(message) = audioState {
+            return audioRoute == .both ? "双端播放不可用，请检查 Android 版本与应用的音频共享权限，或切换为「仅 Mac」。" : message
+        }
         return nil
     }
     let layer = AVSampleBufferDisplayLayer()
     let media = MirrorMedia()
+    let clipboard = MirrorClipboard(limit: 4096)
     private var session: AndroidMirrorSession?
 
-    init() {
+    init(device: Device, app: String?) {
+        self.app = app
+        let version = device.systemVersion?.split(separator: ".").first.flatMap { Int($0) }
+        canDuplicateAudio = version.map { $0 >= 13 } ?? true
+        let data = UserDefaults.standard.data(forKey: "android.video." + device.id)
+        profile = data.flatMap { try? JSONDecoder().decode(AndroidVideoSettings.self, from: $0) } ?? AndroidVideoSettings()
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = NSColor.black.cgColor
     }
 
-    func start(device: Device, scanner: DeviceScanner, quality: MirrorQuality? = nil, codec: MirrorVideoCodec? = nil, fallback: Bool = false) {
+    func start(device: Device, scanner: DeviceScanner, quality: MirrorQuality? = nil, codec: MirrorVideoCodec? = nil, settings: AndroidVideoSettings? = nil, fallback: Bool = false) {
         stop()
-        if let quality { self.quality = quality }
-        if let codec { self.codec = codec }
+        if let settings { profile = settings }
+        if let quality { profile.quality = quality; profile.custom = false }
+        if let codec { profile.codec = codec; profile.encoder = nil }
+        if !fallback && (quality != nil || codec != nil || settings != nil) {
+            UserDefaults.standard.set(try? JSONEncoder().encode(profile), forKey: "android.video." + device.id)
+        }
         fellBack = fallback
         inputAvailable = true
         error = nil
         do {
-            session = try scanner.startAndroidMirror(of: device, quality: self.quality, codec: self.codec) { [weak self] event in
+            session = try scanner.startAndroidMirror(of: device, settings: profile, app: app) { [weak self] event in
                 guard let self else { return }
                 switch event {
                 case let .frame(sample, size, _):
@@ -54,8 +75,10 @@ private final class AndroidMirrorModel: ObservableObject {
                     self.setInput(false)
                 case .audio(let state): self.audioState = state
                 case .ended(let message):
-                    if self.size == nil && self.codec == .h265 {
+                    if self.size == nil && (self.codec == .h265 || self.profile.encoder != nil) {
                         self.start(device: device, scanner: scanner, codec: .h264, fallback: true)
+                    } else if self.size != nil, device.isUSBAndroid, self.app == nil {
+                        self.waitForUSB(device, scanner: scanner, message: message)
                     } else {
                         self.finish(message)
                     }
@@ -66,12 +89,42 @@ private final class AndroidMirrorModel: ObservableObject {
         }
     }
 
+    // Retry only after observing a real unplug. Decoder failures and an attached
+    // but busy phone must not create an endless restart loop.
+    private func waitForUSB(_ device: Device, scanner: DeviceScanner, message: String) {
+        finish(message)
+        reconnect = Task { [weak self] in
+            guard await scanner.usbPresence(device) == false, !Task.isCancelled else { return }
+            self?.waitingForUSB = true
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while ContinuousClock.now < deadline {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                let present = await scanner.usbPresence(device)
+                guard !Task.isCancelled else { return }
+                if present == true {
+                    self?.start(device: device, scanner: scanner)
+                    return
+                }
+            }
+            self?.waitingForUSB = false
+        }
+    }
+
+    func cancelReconnect() {
+        reconnect?.cancel(); reconnect = nil
+        waitingForUSB = false
+    }
+
     private func finish(_ message: String) {
         stop()
         error = message
     }
 
     func stop() {
+        cancelReconnect()
+        endTyping()
+        displayOffRequested = false
+        clipboard.disconnect()
         media.stop()
         session?.stop()
         session = nil
@@ -81,11 +134,51 @@ private final class AndroidMirrorModel: ObservableObject {
         layer.clearMirrorImage()
     }
 
-    func setAudio(_ enabled: Bool) { session?.setAudioPlayback(enabled) }
+    func setAudio(_ enabled: Bool) {
+        guard size != nil, audioState != .stopping else { return }
+        session?.setAudioPlayback(enabled, route: audioRoute)
+    }
+
+    func endTyping() {
+        typing = false
+        inputHint = nil
+    }
+
+    @discardableResult func perform(_ action: AndroidKeyboard) -> Bool {
+        if action == .toggleAudio { setAudio(!audioEnabled); return true }
+        guard inputEnabled else { return false }
+        switch action {
+        case .toggleAudio: break
+        case .toggleTyping: if typing { endTyping() } else { typing = true; inputHint = nil }
+        case .endTyping: endTyping()
+        case .unsupported: inputHint = "中文和表情请用 ⌘V 粘贴或点击键盘图标。"
+        case .toggleDisplay:
+            guard app == nil else { return false }
+            if send(.display(on: displayOffRequested)) { displayOffRequested.toggle() }
+        case .send(let command):
+            if case .key(let key, _) = command, [.power, .sleep].contains(key) { endTyping() }
+            _ = send(command)
+        }
+        return true
+    }
+
+    private func send(_ command: AndroidControl) -> Bool {
+        let sent = session?.sendCommand(command) == true
+        inputHint = sent ? nil : "当前无法发送，请结束拖动或回到手机主屏投屏窗口。"
+        return sent
+    }
 
     func setInput(_ enabled: Bool) {
         inputEnabled = enabled && inputAvailable && size != nil
         session?.setManualInput(inputEnabled)
+        guard inputEnabled, let session else {
+            endTyping(); displayOffRequested = false; clipboard.disconnect(); return
+        }
+        clipboard.connect(read: { [weak session] action, reply in
+            session?.readClipboard(action, reply: reply) == true
+        }, write: { [weak session] text, insert in
+            session?.paste(text, insert: insert) == true
+        }, select: { [weak session] in session?.selectAll() == true })
     }
 
     func beginPointer(_ point: CGPoint, size: AndroidMirrorSize) -> MirrorPointer? {
@@ -101,7 +194,31 @@ private final class AndroidMirrorModel: ObservableObject {
     func paste(_ text: String) -> Bool { inputEnabled && session?.paste(text) == true }
 
     func key(_ key: AndroidMirrorKey) {
-        if inputEnabled { session?.sendKey(key) }
+        perform(.send(.key(key)))
+    }
+}
+
+private final class AndroidPlaybackWindow: MirrorPlaybackWindow {
+    weak var model: AndroidMirrorModel?
+
+    private func route(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, isKeyWindow, !ignoresMouseEvents, attachedSheet == nil,
+              !(firstResponder is NSTextView), let model,
+              let action = AndroidKeyboard.action(code: event.keyCode, flags: event.modifierFlags,
+                                                  characters: event.characters, typing: model.typing) else { return false }
+        guard model.inputEnabled || action == .toggleAudio else { return false }
+        if event.isARepeat && !action.canRepeat { return true }
+        return model.perform(action)
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        route(event) || super.performKeyEquivalent(with: event)
+    }
+    override func sendEvent(_ event: NSEvent) {
+        if !route(event) { super.sendEvent(event) }
+    }
+    override func resignKey() {
+        model?.endTyping()
+        super.resignKey()
     }
 }
 
@@ -111,27 +228,25 @@ private final class AndroidMirrorModel: ObservableObject {
 final class AndroidMirrorWindow: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var isFullScreen = false
     @Published private(set) var transitioning = false
-    private(set) var window: NSWindow?
+    private(set) var window: MirrorPlaybackWindow?
     private var model: AndroidMirrorModel?
-    @Published private(set) var pinned = false
-    func pin() {
-        pinned.toggle()
-        window?.level = pinned ? .floating : .normal
-    }
     var onClose: (() -> Void)?
     func stop() { model?.stop() }
 
-    func show(device: Device, scanner: DeviceScanner) {
-        let model = AndroidMirrorModel()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 690),
+    func show(device: Device, scanner: DeviceScanner, app: String? = nil) {
+        let model = AndroidMirrorModel(device: device, app: app)
+        let window = AndroidPlaybackWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 690),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "本机实时投屏 · \(device.name)"
+        window.model = model
+        window.onPassThrough = { [weak model] in model?.endTyping() }
+        window.clipboard = model.clipboard
+        window.title = "\(app ?? "本机实时投屏") · \(device.name)"
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenPrimary]
         window.minSize = NSSize(width: 610, height: 530)
         window.contentView = NSHostingView(rootView: AndroidMirrorView(device: device, scanner: scanner,
-                                                                      model: model, controller: self))
+                                                                      model: model, effects: window.effects, controller: self))
         window.delegate = self
         self.window = window
         self.model = model
@@ -147,17 +262,21 @@ final class AndroidMirrorWindow: NSObject, ObservableObject, NSWindowDelegate {
 
     func close() { window?.performClose(nil) }
 
-    func windowWillEnterFullScreen(_ notification: Notification) { transitioning = true }
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        transitioning = true
+        window?.effects.setFullScreen(true)
+    }
     func windowWillExitFullScreen(_ notification: Notification) { transitioning = true }
     func windowDidEnterFullScreen(_ notification: Notification) {
         isFullScreen = true
         transitioning = false
     }
     func windowDidExitFullScreen(_ notification: Notification) {
+        window?.effects.setFullScreen(false)
         isFullScreen = false
         transitioning = false
     }
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) { transitioning = false }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { self.window?.effects.setFullScreen(false); transitioning = false }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { transitioning = false }
 
     func windowWillClose(_ notification: Notification) {
@@ -174,8 +293,11 @@ private struct AndroidMirrorView: View {
     let device: Device
     let scanner: DeviceScanner
     @ObservedObject var model: AndroidMirrorModel
+    @ObservedObject var effects: MirrorWindowEffects
     @ObservedObject var controller: AndroidMirrorWindow
     @State private var recording = false
+    @State private var showVideo = false
+    @State private var showFiles = false
     @State private var floatingAnchor = FloatingAnchor(edge: .trailing, fraction: 0.2)
     @GestureState private var floatingDrag = CGSize.zero
     @State private var showsMenu = false
@@ -188,19 +310,23 @@ private struct AndroidMirrorView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if !controller.isFullScreen {
                     HStack {
-                        Text("本机实时投屏 · \(device.name)").font(.title2.bold()).lineLimit(1)
+                        Text("\(model.app ?? "本机实时投屏") · \(device.name)").font(.title2.bold()).lineLimit(1)
                         Spacer()
                         MirrorMediaButtons(media: model.media, available: model.size != nil)
-                        Button { controller.pin() } label: { Image(systemName: controller.pinned ? "pin.fill" : "pin") }.help("窗口置顶")
+                        MirrorWindowButtons(effects: effects).disabled(controller.transitioning)
                         audioSwitch
                         fullScreenButton
                     }
                     HStack {
-                        Picker("画质", selection: Binding(get: { model.quality }, set: {
-                            if $0 != model.quality { model.start(device: device, scanner: scanner, quality: $0) }
+                        Button { showFiles = true } label: { Image(systemName: "folder") }.help("管理手机文件，也可拖入文件或 APK")
+                        Button { showVideo = true } label: { Image(systemName: "slider.horizontal.3") }.help("自定义参数与检测编码器").disabled(recording)
+                        Picker("画质", selection: Binding(get: { model.profile.custom ? nil : model.quality }, set: { preset in
+                            if let preset { model.start(device: device, scanner: scanner, quality: preset) }
+                            else { showVideo = true }
                         })) {
-                            ForEach(MirrorQuality.allCases, id: \.self) { Text($0.rawValue) }
-                        }.fixedSize().disabled(recording)
+                            ForEach(MirrorQuality.allCases, id: \.self) { item in Text(item.rawValue).tag(Optional(item)) }
+                            Text("自定义").tag(MirrorQuality?.none)
+                        }.labelsHidden().fixedSize().disabled(recording)
                         .help("切换会重连，声音和控制将关闭")
                         Picker("编码", selection: Binding(get: { model.codec }, set: {
                             if $0 != model.codec { model.start(device: device, scanner: scanner, codec: $0) }
@@ -208,14 +334,25 @@ private struct AndroidMirrorView: View {
                             ForEach(MirrorVideoCodec.allCases, id: \.self) { Text($0.label) }
                         }.labelsHidden().fixedSize().disabled(recording)
                         .help("H.265 未能启动时自动重试 H.264；切换会重连并关闭声音和控制")
-                        Text(device.isWiFiAndroid ? "无线 ADB" : "ADB").foregroundStyle(.secondary)
+                        if device.isWiFiAndroid { Image(systemName: "wifi").help("无线 ADB") }
                         Spacer()
                         extraControls
                     }
-                    if model.fellBack { Text("H.265 未能启动，已切回 H.264。").font(.caption).foregroundStyle(.secondary) }
+                    if model.fellBack { Text("所选编码器启动失败，本次已切回默认 H.264。").font(.caption).foregroundStyle(.secondary) }
                     audioError
                 }
-                viewport
+                viewport.overlay(alignment: .top) { ClipboardNotice(clipboard: model.clipboard) }
+                    .overlay(alignment: .bottom) {
+                        if model.typing || model.displayOffRequested || model.inputHint != nil {
+                            VStack(spacing: 3) {
+                                if let hint = model.inputHint { Text(hint) }
+                                if model.typing { Text("键盘直输 · Esc 退出") }
+                                if model.displayOffRequested { Text("熄屏投屏 · ⌥D 恢复手机屏幕") }
+                            }.font(.caption).foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+                                .padding(8).allowsHitTesting(false)
+                        }
+                    }
                 if !controller.isFullScreen { controls }
             }
             .padding(controller.isFullScreen ? 0 : 20)
@@ -224,8 +361,16 @@ private struct AndroidMirrorView: View {
         }
         .background { if controller.isFullScreen { Color.black.ignoresSafeArea() } }
         .frame(minWidth: 610, idealWidth: 720, minHeight: 530, idealHeight: 690)
+        .modifier(AndroidDrop(device: device, scanner: scanner))
+        .sheet(isPresented: $showFiles) { AndroidFilesSheet(device: device, scanner: scanner) }
+        .sheet(isPresented: $showVideo) {
+            AndroidVideoSheet(device: device, scanner: scanner, profile: model.profile) {
+                model.start(device: device, scanner: scanner, settings: $0)
+            }
+        }
         .onExitCommand {
-            if showsMenu { showsMenu = false }
+            if model.typing { model.endTyping() }
+            else if showsMenu { showsMenu = false }
             else if controller.isFullScreen { controller.toggleFullScreen() }
             else if !controller.transitioning { controller.close() }
         }
@@ -238,7 +383,16 @@ private struct AndroidMirrorView: View {
             Toggle("手机声音", isOn: Binding(get: { model.audioEnabled }, set: { model.setAudio($0) }))
                 .toggleStyle(.switch).controlSize(.small)
                 .disabled(model.size == nil || model.audioState == .stopping)
-                .help("开启后把 Android 的声音转到 Mac 播放；关闭后停止采集")
+                .help("开启或停止在 Mac 播放手机声音（⌥M）")
+            Menu {
+                Picker("声音输出", selection: $model.audioRoute) {
+                    Text("仅 Mac").tag(AndroidAudioRoute.mac)
+                    Text("手机和 Mac（Android 13+）").tag(AndroidAudioRoute.both).disabled(!model.canDuplicateAudio)
+                }.pickerStyle(.inline)
+            } label: {
+                Image(systemName: model.audioRoute == .both ? "hifispeaker.2" : "speaker.wave.2")
+            }.fixedSize().disabled(model.audioEnabled || model.audioState == .stopping)
+                .help("声音输出：\(model.audioRoute.rawValue)。关闭声音后可切换；部分应用不支持双端播放。")
             if model.audioState == .starting || model.audioState == .stopping {
                 ProgressView().controlSize(.small)
             }
@@ -296,10 +450,17 @@ private struct AndroidMirrorView: View {
 
     private var extraControls: some View {
         HStack {
+            Button { model.perform(.toggleTyping) } label: {
+                Image(systemName: "character.cursor.ibeam").foregroundStyle(model.typing ? Color.accentColor : .primary)
+            }.help("键盘直输（⌥K），按 Esc 退出。中文和表情请用 ⌘V。")
             MirrorTextInput(limit: 4096, send: model.paste)
-            Button { model.key(.volumeDown) } label: { Image(systemName: "speaker.minus") }.help("音量减")
-            Button { model.key(.volumeUp) } label: { Image(systemName: "speaker.plus") }.help("音量加")
+            Button { model.key(.volumeDown) } label: { Image(systemName: "speaker.minus") }.help("音量减（⌥↓）")
+            Button { model.key(.volumeUp) } label: { Image(systemName: "speaker.plus") }.help("音量加（⌥↑）")
             Menu("按键") {
+                Button(model.typing ? "退出键盘直输   ⌥K" : "键盘直输   ⌥K") { model.perform(.toggleTyping) }
+                Button("撤销   ⌘Z") { model.perform(.send(.undo)) }
+                Button("重做   ⇧⌘Z") { model.perform(.send(.redo)) }
+                Divider()
                 Button("回车") { model.key(.enter) }
                 Button("退格") { model.key(.backspace) }
                 Button("上") { model.key(.up) }
@@ -307,17 +468,30 @@ private struct AndroidMirrorView: View {
                 Button("左") { model.key(.left) }
                 Button("右") { model.key(.right) }
                 Divider()
-                Button("通知栏") { model.key(.notifications) }
+                if model.app == nil {
+                    Button("通知栏   ⌥N") { model.perform(.send(.notifications)) }
+                    Button("快捷设置   ⌥Q") { model.perform(.send(.quickSettings)) }
+                    Button("收起面板") { model.perform(.send(.collapse)) }
+                    Button("旋转手机屏幕   ⌥R") { model.perform(.send(.rotate)) }
+                    Divider()
+                    Button(model.displayOffRequested ? "恢复手机屏幕   ⌥D" : "熄屏投屏   ⌥D") { model.perform(.toggleDisplay) }
+                    Button("唤醒   ⌥U") { model.key(.wake) }
+                    Button("休眠") { model.key(.sleep) }
+                    Button("电源键   ⌥L") { model.key(.power) }
+                    Divider()
+                }
                 Button("播放 / 暂停") { model.key(.playPause) }
                 Button("静音切换") { model.key(.mute) }
-                Button("电源键") { model.key(.power) }
             }.fixedSize()
         }.disabled(!model.inputEnabled)
     }
 
     private var fullScreenControls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { MirrorMediaButtons(media: model.media, available: model.size != nil) }
+            HStack {
+                MirrorMediaButtons(media: model.media, available: model.size != nil)
+                MirrorClipboardMenu(clipboard: model.clipboard).disabled(!model.inputEnabled)
+            }
             extraControls
             audioSwitch
             audioError
@@ -381,9 +555,10 @@ private struct AndroidMirrorView: View {
             HStack(spacing: 12) {
                 Toggle("允许鼠标控制", isOn: Binding(get: { model.inputEnabled }, set: { model.setInput($0) }))
                     .disabled(model.size == nil || !model.inputAvailable)
-                Button("返回") { model.key(.back) }.disabled(!model.inputEnabled)
+                MirrorClipboardMenu(clipboard: model.clipboard).disabled(!model.inputEnabled)
+                Button("返回") { model.key(.back) }.help("返回（⌥←）").disabled(!model.inputEnabled)
                 Button("主页") { model.key(.home) }.disabled(!model.inputEnabled)
-                Button("最近应用") { model.key(.overview) }.disabled(!model.inputEnabled)
+                Button("最近应用") { model.key(.overview) }.help("最近应用（⌥S）").disabled(!model.inputEnabled)
                 Spacer()
                 if model.error != nil || !model.inputAvailable { Button("重新连接") { model.start(device: device, scanner: scanner) } }
                 Button("关闭") { controller.close() }
@@ -412,6 +587,12 @@ private struct AndroidMirrorView: View {
                     picture(size: size, displayed: displayed)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
+                } else if model.waitingForUSB {
+                    VStack(spacing: 12) {
+                        ProgressView().controlSize(.small)
+                        Text("USB 已断开，正在等待原手机重新连接…")
+                        Button("停止等待") { model.cancelReconnect() }
+                    }.foregroundStyle(.white).environment(\.colorScheme, .dark)
                 } else if let error = model.error {
                     Text(error).foregroundStyle(.white).multilineTextAlignment(.center).textSelection(.enabled).padding(24)
                 } else {
@@ -424,7 +605,7 @@ private struct AndroidMirrorView: View {
 
     private func picture(size: AndroidMirrorSize, displayed: CGSize) -> some View {
         MirrorGestureSurface(layer: model.layer, source: CGSize(width: size.width, height: size.height),
-                             controlEnabled: model.inputEnabled && !controller.transitioning,
+                             controlEnabled: model.inputEnabled && !effects.appearance.ignoresMouse && !controller.transitioning,
                              beginPointer: { model.beginPointer($0, size: size) },
                              onGesture: { gesture, _ in model.gesture(gesture, size: size) })
         .frame(width: displayed.width, height: displayed.height)

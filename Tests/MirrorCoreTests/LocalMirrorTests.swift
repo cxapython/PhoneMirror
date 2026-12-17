@@ -35,6 +35,24 @@ final class LocalMirrorTests: XCTestCase {
         await fulfillment(of: [done], timeout: 4)
     }
 
+    @MainActor
+    func testIndependentAndroidAppWindowsShareDeviceButNotPackage() async throws {
+        let scanner = DeviceScanner(overrides: .init(adb: "/usr/bin/false"))
+        let device = try XCTUnwrap(DeviceScanner.androidDevices("one device\n").first)
+        let screen = try scanner.startAndroidMirror(of: device) { _ in }
+        let first = try scanner.startAndroidMirror(of: device, app: "com.example.first") { _ in }
+        let second = try scanner.startAndroidMirror(of: device, app: "com.example.second") { _ in }
+        XCTAssertThrowsError(try scanner.startAndroidMirror(of: device, app: "com.example.first") { _ in })
+        XCTAssertThrowsError(try scanner.startAndroidMirror(of: device, app: String(repeating: "a", count: 256)) { _ in })
+        first.stop()
+        XCTAssertNoThrow(try scanner.startAndroidMirror(of: device, app: "com.example.first") { _ in })
+        XCTAssertFalse(screen.paste("disabled"))
+        XCTAssertFalse(second.paste("disabled"))
+        let done = expectation(description: "release main display and app windows")
+        XCTAssertTrue(AndroidMirrorSession.finishBeforeQuit { done.fulfill() })
+        await fulfillment(of: [done], timeout: 4)
+    }
+
     func testMovieRotationAndCancelPreserveDestination() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

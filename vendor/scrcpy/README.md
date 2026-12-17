@@ -6,4 +6,4 @@ The unmodified Genymobile scrcpy 5.0.1 server release artifact (`scrcpy-server-v
 - SHA-256: `764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536`
 - License: Apache License 2.0 (see `LICENSE`).
 
-PhoneMirror bundles this artifact with the macOS app. It uploads it only for an active Android mirror or optional audio session and removes its temporary copy and ADB forwarding on cleanup.
+PhoneMirror bundles this artifact with the macOS app. PhoneMirror temporarily uploads the server for screen or app mirroring, audio playback, and listing launchable apps or video encoders. It removes the server copy and any session-specific ADB forwarding during cleanup.

@@ -10,10 +10,11 @@ final class LocalMirrors {
     private var closing = [Device.ID: (UUID, Task<Void, Never>)]()
     private var cascade = NSPoint.zero
 
-    func show(_ device: Device, using model: DeviceModel) {
+    func show(_ device: Device, using model: DeviceModel, app: String? = nil, wireless: Bool = false) {
         guard device.connection == .connected else { return }
-        let id = device.id
+        let id = device.id + (app.map { "#" + $0 } ?? "") + (wireless ? "#wifi" : "")
         if let existing = android[id]?.window ?? ios[id]?.window {
+            existing.effects.restoreInteraction()
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -23,7 +24,7 @@ final class LocalMirrors {
             let controller = AndroidMirrorWindow()
             android[id] = controller
             controller.onClose = { [weak self] in self?.android[id] = nil }
-            controller.show(device: device, scanner: scanner)
+            controller.show(device: device, scanner: scanner, app: app)
         case .ios:
             let controller = IOSMirrorWindow()
             ios[id] = controller
@@ -38,11 +39,21 @@ final class LocalMirrors {
                     if self?.closing[id]?.0 == token { self?.closing[id] = nil }
                 }
             }
-            controller.show(device: device, scanner: scanner, pendingRelease: closing[id]?.1)
+            controller.show(device: device, scanner: scanner, pendingRelease: closing[id]?.1, wireless: wireless)
         }
         if let window = android[id]?.window ?? ios[id]?.window {
             if android.count + ios.count == 1 { cascade = NSPoint(x: window.frame.minX, y: window.frame.maxY) }
             cascade = window.cascadeTopLeft(from: cascade)
+        }
+    }
+
+    func restoreWindows() {
+        for window in android.values.compactMap(\.window) + ios.values.compactMap(\.window) {
+            window.effects.reset()
+            if !window.effects.suspended {
+                if window.isMiniaturized { window.deminiaturize(nil) }
+                window.orderFront(nil)
+            }
         }
     }
 

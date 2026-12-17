@@ -64,3 +64,11 @@ public struct ScanReport: Codable, Sendable {
     public let tools: [ToolStatus]
     public let timestamp: Date
 }
+
+extension Device {
+    public func named(_ nickname: String) -> Device {
+        guard !nickname.isEmpty else { return self }
+        return Device(platform: platform, serial: serial, name: nickname, model: model, systemVersion: systemVersion,
+                      connection: connection, hint: hint, androidTransport: androidTransport, androidUSB: androidUSB)
+    }
+}

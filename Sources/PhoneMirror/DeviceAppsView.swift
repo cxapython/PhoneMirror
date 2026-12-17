@@ -6,11 +6,14 @@ import UniformTypeIdentifiers
 struct DeviceAppsSheet: View {
     let device: Device
     let scanner: DeviceScanner
+    let openWindow: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var apps: [AppEntry] = []
     @State private var selected: String?
     @State private var query = ""
     @State private var system = false
+    @State private var launcherOnly = false
+    @State private var launchers = [String: String]()
     @State private var revision = 0
     @State private var loading = true
     @State private var installing = false
@@ -27,7 +30,8 @@ struct DeviceAppsSheet: View {
 
     private var visible: [AppEntry] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return term.isEmpty ? apps : apps.filter {
+        let filtered = launcherOnly ? apps.filter { launchers[$0.id] != nil } : apps
+        return term.isEmpty ? filtered : filtered.filter {
             $0.id.localizedCaseInsensitiveContains(term) || $0.name?.localizedCaseInsensitiveContains(term) == true
         }
     }
@@ -36,11 +40,12 @@ struct DeviceAppsSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(device.platform.rawValue) 应用管理 · \(device.name)").font(.title2.bold()).lineLimit(1)
             Text(isiOS ? "查看系统登记的应用；LiveContainer 容器内的应用请在手机上查看。"
-                       : "查看手机已安装的包，或从这台 Mac 选择 APK 安装到当前设备。")
+                       : "可在手机启动，或用虚拟显示器单独开窗。部分应用会从主屏移入新窗口，关闭窗口可能结束该任务。")
                 .foregroundStyle(.secondary)
             HStack {
-                TextField(isiOS ? "按应用名称或 Bundle ID 搜索" : "按包名搜索", text: $query)
+                TextField(isiOS ? "按应用名称或 Bundle ID 搜索" : "搜索名称或包名", text: $query)
                     .textFieldStyle(.roundedBorder).accessibilityLabel("搜索应用")
+                if !isiOS { Toggle("仅可启动", isOn: $launcherOnly).disabled(launchers.isEmpty) }
                 Toggle("包含系统应用", isOn: $system).disabled(installing)
                 Text("\(visible.count) / \(apps.count) 个应用").monospacedDigit().foregroundStyle(.secondary)
             }
@@ -52,6 +57,10 @@ struct DeviceAppsSheet: View {
                             .foregroundStyle(app.name == nil ? Color.primary : Color.secondary)
                     }
                     Spacer()
+                    if !isiOS && (launchers.isEmpty || launchers[app.id] != nil) {
+                        Button("手机启动") { launch(app.id) }.buttonStyle(.borderless).disabled(installing)
+                        Button("独立窗口") { dismiss(); openWindow(app.id) }.buttonStyle(.borderless).disabled(installing)
+                    }
                     if let version = app.version { Text(version).foregroundStyle(.secondary) }
                 }.tag(app.id)
             }.overlay {
@@ -111,14 +120,26 @@ struct DeviceAppsSheet: View {
                                  version: Self.formatVersion($0.version, build: $0.build))
                     }
                 } else {
-                    result = try await scanner.androidApps(on: device, includeSystem: system).map {
-                        AppEntry(id: $0.id, name: nil, version: nil)
-                    }
+                    let packages = try await scanner.androidApps(on: device, includeSystem: system)
+                    let names = (try? await scanner.launchers(device)) ?? [:]
+                    try Task.checkCancellation()
+                    launchers = names
+                    if names.isEmpty { launcherOnly = false }
+                    result = packages.map { AppEntry(id: $0.id, name: names[$0.id], version: nil) }
+                        .sorted { ($0.name ?? $0.id).localizedStandardCompare($1.name ?? $1.id) == .orderedAscending }
                 }
                 if !Task.isCancelled { apps = result }
             } catch {
                 if !Task.isCancelled { listError = error.localizedDescription }
             }
+        }
+    }
+
+    private func launch(_ id: String) {
+        success = nil; installError = nil
+        Task {
+            do { try await scanner.launchAndroid(id, on: device); success = "手机已启动 \(launchers[id] ?? id)" }
+            catch { installError = error.localizedDescription }
         }
     }
 

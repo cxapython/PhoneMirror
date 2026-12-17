@@ -6,11 +6,11 @@ publish = false
 
 [dependencies]
 # 0.1.68 sends nonce_persistence as persistence. Pin upstream's DDI fix.
-idevice = { git = "https://github.com/jkcoxson/idevice", rev = "ded303b8b3af9e3fdd2b562200c286ab00c79cce", default-features = false, features = ["ring", "usbmuxd", "core_device_proxy", "tunnel_tcp_stack", "rsd", "display_stream", "cryptexd", "amfi", "mobile_image_mounter"] }
+idevice = { git = "https://github.com/jkcoxson/idevice", rev = "ded303b8b3af9e3fdd2b562200c286ab00c79cce", default-features = false, features = ["ring", "usbmuxd", "core_device_proxy", "tunnel_tcp_stack", "rsd", "springboardservices", "display_stream", "cryptexd", "amfi", "mobile_image_mounter", "house_arrest", "remote_pairing", "installation_proxy"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util", "sync", "net", "process"] }
 uuid = { version = "1", features = ["v4"] }
 plist = "1"
 sha2 = "0.10"
-
+security-framework = "3"
 [profile.release]
 strip = true

@@ -116,11 +116,15 @@ private struct MirrorStatusMenu: View {
 
     var body: some View {
         Text("仅本机投屏")
-        ForEach(model.report?.devices.filter { $0.connection == .connected } ?? []) { device in
+        ForEach(model.devices.filter { $0.connection == .connected }) { device in
             Button("投屏 · \(device.name) · \(device.serial.suffix(5))") {
                 bringMirrorToFront()
                 mirrors.show(device, using: model)
             }
+        }
+        Button("恢复所有投屏窗口") {
+            bringMirrorToFront()
+            mirrors.restoreWindows()
         }
         Button("打开设备管理") {
             openWindow(id: "devices")
@@ -174,7 +178,42 @@ final class DeviceModel: ObservableObject {
     @Published private(set) var overrides: ToolOverrides
     private var scanTask: Task<Void, Never>?
     private var revision = 0
-    private let defaults = UserDefaults.standard
+    private var preferWireless = Set<String>()
+    func useWireless(_ wireless: Bool, for device: Device) {
+        if wireless { preferWireless.insert(device.serial) } else { preferWireless.remove(device.serial) }
+        revision += 1
+        refresh()
+    }
+    private let defaults: UserDefaults
+    @Published private(set) var history: [SeenDevice] = []
+    var devices: [Device] {
+        (report?.devices ?? []).map { device in device.named(history.first { $0.id == device.id }?.nickname ?? "") }
+    }
+
+    func remember(_ report: ScanReport) {
+        var updated = history
+        for device in report.devices where device.connection == .connected {
+            let previous = updated.first { $0.id == device.id }
+            let address = device.androidTransport ?? device.serial
+            let wifi = device.isWiFiAndroid && address.contains(":") ? address : previous?.address
+            if let previous, previous.address == wifi, report.timestamp.timeIntervalSince(previous.date) < 60 { continue }
+            updated.removeAll { $0.id == device.id }
+            updated.insert(SeenDevice(id: device.id, name: device.name, serial: device.serial, date: report.timestamp,
+                                      nickname: previous?.nickname ?? "", address: wifi), at: 0)
+        }
+        if updated != history { history = Array(updated.prefix(50)); saveHistory() }
+    }
+    private func saveHistory() { defaults.set(try? JSONEncoder().encode(history), forKey: "device.history") }
+    func nickname(_ device: Device, _ text: String) {
+        guard let index = history.firstIndex(where: { $0.id == device.id }) else { return }
+        history[index].nickname = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+        saveHistory()
+    }
+    func forget(_ entry: SeenDevice) {
+        history.removeAll { $0.id == entry.id }
+        defaults.removeObject(forKey: "android.video." + entry.id)
+        saveHistory()
+    }
 
     enum Tool: String, CaseIterable, Identifiable {
         case adb, idevice_id, ideviceinfo, idevicescreenshot, idevicesyslog, ideviceinstaller, iproxy
@@ -192,12 +231,14 @@ final class DeviceModel: ObservableObject {
         }
     }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         var overrides = ToolOverrides()
         for tool in Tool.allCases {
             overrides[keyPath: tool.keyPath] = defaults.string(forKey: "tool.\(tool.rawValue)") ?? ""
         }
         self.overrides = overrides
+        if let data = defaults.data(forKey: "device.history") { history = (try? JSONDecoder().decode([SeenDevice].self, from: data)) ?? [] }
     }
 
     func setTool(_ tool: Tool, path: String) {
@@ -213,9 +254,10 @@ final class DeviceModel: ObservableObject {
         let scanner = DeviceScanner(overrides: overrides)
         let expected = revision
         scanTask = Task {
-            let latest = await scanner.scan()
+            let latest = await scanner.scan(preferWireless: preferWireless)
             scanTask = nil
             if expected == revision {
+                remember(latest)
                 report = latest
                 scanning = false
             } else {

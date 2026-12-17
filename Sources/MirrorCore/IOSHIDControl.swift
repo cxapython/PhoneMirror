@@ -25,9 +25,27 @@ public final class IOSHIDControl {
     private static let recentKey = "mirror.hid.recentSessionIDs"
     private let process = Process()
     private var writer: FileHandle?
+    private var replies: FileHandle?
+    private var readingClipboard = false
     private var input: Task<Void, Never>?
     private var generation = 0
     private var gameTouches = false
+
+    // The helper may sample a static orientation before connect() returns.
+    private var latestOrientation: IOSHIDEvent?
+    public var onEvent: (@MainActor (IOSHIDEvent) -> Void)? {
+        didSet {
+            if let onEvent, let latestOrientation {
+                onEvent(latestOrientation)
+            }
+        }
+    }
+
+    private func receive(_ event: IOSHIDEvent) {
+        guard writer != nil else { return }
+        if case .orientation = event { latestOrientation = event }
+        onEvent?(event)
+    }
 
     public var orientation: IOSHIDOrientation = .portrait {
         willSet { if newValue != orientation { cancelInput() } }
@@ -50,6 +68,9 @@ public final class IOSHIDControl {
 
     nonisolated static func failure(_ status: String) -> CommandError {
         switch status {
+        case "WIFI_MISSING": return .failed("没有找到已配对的 iPhone，请确认同一 Wi-Fi、允许本地网络、解锁手机，或重新通过 USB 配置。")
+        case "WIFI_KEY": return .failed("无法读取本机无线配对，请检查钥匙串或重新通过 USB 配置。")
+        case "WIFI": return .failed("无线设备验证或连接失败，请检查网络、开发者模式和 USB 配对。")
         case "USB": return .failed("未找到所选 USB iPhone，请检查数据线和设备信任。")
         case "PAIR": return .failed("无法连接 CoreDevice，请解锁并信任这台 Mac，确认已开启开发者模式。")
         case "NO_SERVICES", "NO_DISPLAY", "NO_HID":
@@ -99,7 +120,8 @@ public final class IOSHIDControl {
         try await start(helper: helper, serial: device.serial, releasing: releasing, onExit: onExit)
     }
 
-    func start(helper: URL, serial: String, releasing: IOSHIDStreamConflict? = nil, onExit: @escaping @MainActor () -> Void) async throws {
+    func start(helper: URL, serial: String, releasing: IOSHIDStreamConflict? = nil,
+               video: (@Sendable (IOSMirrorSession.Event) -> Void)? = nil, videoOptions: [String] = [], onExit: @escaping @MainActor () -> Void) async throws {
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw Self.failure("USB") }
         let output = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
@@ -109,7 +131,10 @@ public final class IOSHIDControl {
               fcntl(pair[0], F_SETFD, FD_CLOEXEC) == 0 else { throw Self.failure("DISCONNECTED") }
         let status = Pipe()
         process.executableURL = helper
-        if let releasing {
+        if video != nil {
+            guard !videoOptions.isEmpty else { throw Self.failure("WIFI_MISSING") }
+            process.arguments = [videoOptions.count == 1 ? "--usb-video" : "--wifi-mirror", serial] + videoOptions
+        } else if let releasing {
             guard releasing.serial == serial else { throw Self.failure("BUSY") }
             process.arguments = ["--release-and-control", serial, releasing.fingerprint]
         } else {
@@ -117,7 +142,8 @@ public final class IOSHIDControl {
         }
         process.standardInput = reader
         process.standardOutput = status
-        process.standardError = FileHandle.nullDevice
+        let events = Pipe()
+        process.standardError = events
         process.terminationHandler = { [weak self] _ in
             Task { @MainActor in if self?.writer != nil { onExit() } }
         }
@@ -147,7 +173,24 @@ public final class IOSHIDControl {
             // Only remember random client IDs, not device identifiers or stream configuration.
             UserDefaults.standard.set([readyID.uuidString] + recent.prefix(15), forKey: Self.recentKey)
         }
+        if let video {
+            let fd = fcntl(output.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+            guard fd >= 0 else { try? output.close(); await disconnect(); throw Self.failure("STREAM") }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            DispatchQueue.global(qos: .userInteractive).async { IOSVideoReader.run(file, deliver: video) }
+        }
+        replies = status.fileHandleForReading
         writer = output
+        DispatchQueue.global(qos: .utility).async { [weak self, file = events.fileHandleForReading] in
+            var parser = IOSHIDEventReader()
+            while true {
+                let chunk = file.availableData
+                guard !chunk.isEmpty else { return }
+                for event in parser.read(chunk) {
+                    DispatchQueue.main.async { [weak self] in self?.receive(event) }
+                }
+            }
+        }
     }
 
     nonisolated static func record(_ points: [CGPoint], orientation: IOSHIDOrientation = .portrait) -> Data? {
@@ -194,7 +237,7 @@ public final class IOSHIDControl {
         return send(packet)
     }
 
-    private func send(_ packet: Data) -> Bool {
+    func send(_ packet: Data) -> Bool {
         guard let writer else { return false }
         let count = packet.withUnsafeBytes { Darwin.send(writer.fileDescriptor, $0.baseAddress, $0.count, MSG_DONTWAIT) }
         guard count == packet.count else {
@@ -253,8 +296,29 @@ public final class IOSHIDControl {
         input = nil
     }
 
+    public func readClipboard(_ action: PhoneClipboardRead, reply: @escaping PhoneClipboardReply) -> Bool {
+        guard let replies, !readingClipboard,
+              send(Data([0x35, action.rawValue]) + Data(count: 7)) else { return false }
+        readingClipboard = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = IOSClipboardPacket.read(replies)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.replies === replies else { return }
+                self.readingClipboard = false
+                reply(result)
+            }
+        }
+        return true
+    }
+
+    public func selectAll() -> Bool { send(Data([0x36]) + Data(count: 8)) }
+
     public func disconnect() async {
+        replies = nil
+        onEvent = nil
+        latestOrientation = nil
         cancelInput()
+        if let writer { shutdown(writer.fileDescriptor, SHUT_WR) }
         try? writer?.close()
         writer = nil
         await Task.detached { [process] in

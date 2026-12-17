@@ -1,0 +1,168 @@
+import AppKit
+import XCTest
+@testable import MirrorCore
+@testable import PhoneMirror
+
+final class IOSAccessoryTests: XCTestCase {
+    private func sink() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let tool = folder.appendingPathComponent("capture")
+        try "#!/bin/sh\necho READY\nexec /bin/cat > \"$0.frames\"\n".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        return tool
+    }
+
+    @MainActor func testSystemButtonsDoNotInjectModifierKeystrokes() async throws {
+        let tool = try sink(), hid = IOSHIDControl(), model = IOSMirrorModel(pendingRelease: nil)
+        try await hid.start(helper: tool, serial: "test") {}
+        model.attachHID(hid)
+        model.press(.home); model.press(.power); model.press(.softwareKeyboard)
+        XCTAssertTrue(model.typing)
+        await model.stop()?.value
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
+        var expected = Data()
+        for code: UInt8 in [3, 1, 2] { expected.append(Data([0x37, code]) + Data(count: 7)) }
+        expected.append(Data([0x33]) + Data(count: 8))
+        XCTAssertEqual(bytes, expected)
+    }
+
+    func testKeyReportsIncludeModifiersAndReleaseOverlappingKeys() {
+        var keys = IOSKeyboard()
+        XCTAssertEqual(keys.report(code: 0, type: .keyDown, flags: .shift), [4, 0xe1])
+        XCTAssertNil(keys.report(code: 0, type: .keyDown, flags: .shift))
+        XCTAssertEqual(keys.report(code: 56, type: .flagsChanged, flags: []), [4])
+        XCTAssertEqual(keys.report(code: 13, type: .keyDown, flags: []), [4, 26])
+        XCTAssertEqual(keys.report(code: 0, type: .keyUp, flags: []), [26])
+        XCTAssertEqual(keys.report(code: 13, type: .keyUp, flags: []), [])
+        XCTAssertEqual(keys.report(code: 123, type: .keyDown, flags: .control), [80, 0xe0])
+        XCTAssertNil(keys.report(code: 0xffff, type: .keyDown, flags: []))
+    }
+
+    @MainActor func testSameSizeHalfTurnLiftsOldTouchesAndRespectsOverride() async throws {
+        let tool = try sink(), hid = IOSHIDControl(), model = IOSMirrorModel(pendingRelease: nil)
+        try await hid.start(helper: tool, serial: "test") {}
+        model.updateFrameSize(CGSize(width: 2000, height: 1000))
+        model.attachHID(hid)
+        let event = try XCTUnwrap(hid.onEvent)
+        event(.orientation(.portRight))
+        XCTAssertNotNil(model.beginPointer(.zero))
+        event(.orientation(.portLeft))
+        XCTAssertEqual(hid.orientation, .portLeft)
+        XCTAssertNotNil(model.beginPointer(.zero))
+        event(.orientation(nil))
+        XCTAssertEqual(hid.orientation, .portLeft)
+        model.landscapeMode = .right
+        event(.orientation(.portLeft))
+        XCTAssertEqual(hid.orientation, .portRight)
+        model.landscapeMode = .automatic
+        XCTAssertEqual(hid.orientation, .portLeft)
+        model.updateFrameSize(CGSize(width: 1000, height: 2000))
+        XCTAssertEqual(hid.orientation, .portrait)
+        await model.stop()?.value
+        event(.orientation(.portLeft))
+        XCTAssertNil(model.detected)
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
+        XCTAssertEqual(bytes, Data([1,255,255,0,0,0,0,0,0]) + Data(count: 9) +
+                       Data([1,0,0,255,255,0,0,0,0]) + Data(count: 9))
+    }
+
+    @MainActor func testHalfTurnWhileMovingDoesNotReplayHeldGameKeys() async throws {
+        let tool = try sink(), hid = IOSHIDControl(), model = IOSMirrorModel(pendingRelease: nil)
+        try await hid.start(helper: tool, serial: "test") {}
+        let size = CGSize(width: 2000, height: 1000)
+        model.updateFrameSize(size)
+        model.attachHID(hid)
+        model.game.attachInput(hid, size: size)
+        func key(_ code: UInt16, _ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                                          windowNumber: 0, context: nil, characters: "",
+                                          charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+        }
+        XCTAssertTrue(model.game.handle(try key(13, .keyDown))) // W: stick center and forward
+        hid.onEvent?(.orientation(.portLeft))
+        XCTAssertEqual(model.game.mode, .playing)
+        XCTAssertTrue(model.game.handle(try key(49, .keyDown))) // Space: jump alone, no stick
+        XCTAssertTrue(model.game.handle(try key(13, .keyUp)))
+        XCTAssertTrue(model.game.handle(try key(49, .keyUp)))
+        await hid.disconnect()
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
+        XCTAssertEqual(bytes.count, 21 * 4 + 9)
+        guard bytes.count == 93 else { return }
+        XCTAssertEqual(bytes[0], 0x81)
+        XCTAssertEqual(bytes[21], 0x81)
+        XCTAssertEqual(bytes[42..<51], Data(count: 9))
+        XCTAssertEqual(bytes[51], 0x81)
+        XCTAssertEqual(bytes[72], 0x80)
+    }
+
+    @MainActor func testPasteNeedsAckAndFocusAndBrightnessNeedsConfirmation() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let tool = try sink(), hid = IOSHIDControl(), model = IOSMirrorModel(pendingRelease: nil, board: board)
+        try await hid.start(helper: tool, serial: "test") {}
+        model.attachHID(hid)
+        let event = try XCTUnwrap(hid.onEvent)
+        let text = "测试 🍎\nabc"
+        board.setString(text, forType: .string)
+        model.clipboard.paste()
+        model.clipboard.paste() // cannot overwrite an outstanding request
+        model.endTyping() // window lost focus
+        event(.clipboardReady)
+        model.clipboard.paste()
+        event(.clipboardError)
+        XCTAssertNotNil(model.controlError)
+        model.clipboard.paste()
+        event(.clipboardReady)
+        event(.clipboardReady) // a duplicate ack must not paste twice
+        XCTAssertFalse(model.copying)
+        XCTAssertFalse(hid.writeClipboard(String(repeating: "中", count: 2800)))
+        XCTAssertFalse(hid.writeClipboard(""))
+        model.toggleBrightness()
+        model.toggleBrightness()
+        XCTAssertTrue(model.changingBrightness)
+        XCTAssertFalse(model.dimmed)
+        event(.dimmed(true))
+        XCTAssertTrue(model.dimmed)
+        model.toggleBrightness()
+        event(.brightnessError)
+        XCTAssertTrue(model.dimmed)
+        XCTAssertFalse(model.changingBrightness)
+        await model.stop()?.value
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
+        let clip = Data([0x31, UInt8(text.utf8.count)]) + Data(count: 7) + Data(text.utf8)
+        var expected = clip + clip + clip
+        expected.append(Data([0x34]) + Data(count: 8))
+        expected.append(Data([0x32, 1]) + Data(count: 7))
+        expected.append(Data([0x32]) + Data(count: 8))
+        XCTAssertEqual(bytes, expected)
+    }
+
+    @MainActor func testTypingRequiresOptInAndEscClosesKeyboard() async throws {
+        let tool = try sink(), hid = IOSHIDControl(), model = IOSMirrorModel(pendingRelease: nil)
+        try await hid.start(helper: tool, serial: "test") {}
+        model.attachHID(hid)
+        func down(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                          timestamp: 0, windowNumber: 0, context: nil, characters: "",
+                                          charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+        }
+        XCTAssertFalse(model.handleKeyboard(try down(0)))
+        model.toggleTyping()
+        XCTAssertFalse(model.handleKeyboard(try down(12, .command)))
+        XCTAssertFalse(model.handleKeyboard(try down(9, .option)))
+        XCTAssertTrue(model.handleKeyboard(try down(0, .shift)))
+        XCTAssertTrue(model.handleKeyboard(try down(53)))
+        XCTAssertFalse(model.typing)
+        model.updateFrameSize(CGSize(width: 2000, height: 1000))
+        model.toggleTyping()
+        model.editGame()
+        XCTAssertFalse(model.typing)
+        XCTAssertFalse(model.handleKeyboard(try down(13)))
+        await model.stop()?.value
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
+        let close = Data([0x33]) + Data(count: 8)
+        XCTAssertEqual(bytes, Data([0x30,4,0xe1]) + Data(count: 6) + close + close)
+    }
+}

@@ -39,15 +39,15 @@ public struct DeviceScanner: Sendable {
             + (environment["PATH"] ?? "").split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
     }
 
-    public func scan() async -> ScanReport {
-        async let android = scanAndroid()
+    public func scan(preferWireless: Set<String> = []) async -> ScanReport {
+        async let android = scanAndroid(preferWireless)
         async let ios = scanIOS()
         let results = await [android, ios]
         return ScanReport(devices: results.flatMap { $0.0 }, tools: results.map { $0.1 }, timestamp: Date())
     }
 
     func tool(_ name: String, override: String) throws -> String {
-        let bundled = name == "adb" ? [bundledADB?.path].compactMap { $0 } : []
+        let bundled = name == "adb" ? [bundledADB?.path, AndroidTools.adb.path].compactMap { $0 } : []
         let candidates = override.isEmpty ? directories.map { $0 + "/" + name } + bundled : [override]
         if let found = candidates.first(where: { path in
             var isDir: ObjCBool = false
@@ -59,7 +59,17 @@ public struct DeviceScanner: Sendable {
 
     public func androidToolPath() throws -> String { try tool("adb", override: overrides.adb) }
 
-    private func scanAndroid() async -> ([Device], ToolStatus) {
+    /// A failed adb query is not evidence of a disconnect. Never reconnect an
+    /// app window or substitute the device's wireless transport for its USB cable.
+    public func usbPresence(_ device: Device) async -> Bool? {
+        guard device.isUSBAndroid, let adb = try? androidToolPath(),
+              let output = try? Command.run(adb, ["devices", "-l"], timeout: 2).requireSuccess() else { return nil }
+        return Self.androidDevices(output.text).contains {
+            $0.isUSBAndroid && $0.serial == device.serial && $0.connection == .connected
+        }
+    }
+
+    private func scanAndroid(_ preferWireless: Set<String>) async -> ([Device], ToolStatus) {
         var paths: [String] = []
         do {
             let adb = try tool("adb", override: overrides.adb)
@@ -79,7 +89,7 @@ public struct DeviceScanner: Sendable {
                 }
                 for (index, device) in batch { devices[index] = device }
             }
-            return (Self.preferredAndroidTransports(devices), .init(platform: .android, paths: paths, failure: nil))
+            return (Self.preferredAndroidTransports(devices, preferWireless: preferWireless), .init(platform: .android, paths: paths, failure: nil))
         } catch {
             return ([], .init(platform: .android, paths: paths, failure: error.localizedDescription))
         }
@@ -145,9 +155,9 @@ public struct DeviceScanner: Sendable {
                       androidTransport: serial != device.serial ? device.serial : nil, androidUSB: device.isUSBAndroid)
     }
 
-    private static func preferredAndroidTransports(_ devices: [Device]) -> [Device] {
+    private static func preferredAndroidTransports(_ devices: [Device], preferWireless: Set<String>) -> [Device] {
         func rank(_ device: Device) -> Int {
-            (device.connection == .connected ? 2 : 0) + (wirelessADB(device.adbSerial) ? 0 : 1)
+            (device.connection == .connected ? 2 : 0) + (wirelessADB(device.adbSerial) == preferWireless.contains(device.serial) ? 1 : 0)
         }
         var bySerial: [String: Device] = [:]
         for device in devices {

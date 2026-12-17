@@ -4,10 +4,10 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 if [[ $# != 0 ]]; then echo '用法：scripts/package-dmg.sh' >&2; exit 2; fi
-version="0.5.10"
+version="0.5.16"
 product="PhoneMirror"
 bundle="com.cxapython.phonemirror"
-network_usage="用于检查本机 AirPlay 接收器、手动开启无线投屏或访问已连接的无线 ADB 设备。"
+network_usage="用于发现和连接已配对的 iPhone、检查本机 AirPlay 接收器，以及发现、配对和连接 Android 无线调试设备。"
 out="$root/dist"
 stage="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/phonemirror-dmg.XXXXXX")"
 trap '/bin/rm -rf "$stage"' EXIT
@@ -68,13 +68,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleVersion</key><string>43</string>
+    <key>CFBundleVersion</key><string>49</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSCameraUsageDescription</key><string>macOS 通过视频采集权限读取你选择的 USB iPhone 屏幕，不使用 Mac 摄像头。</string>
     <key>NSMicrophoneUsageDescription</key><string>开启「手机声音」时，macOS 通过音频采集权限播放你选择的 USB iPhone 的声音，不使用 Mac 麦克风。</string>
     <key>NSLocalNetworkUsageDescription</key><string>$network_usage</string>
-    <key>NSBonjourServices</key><array><string>_airplay._tcp</string></array>
+    <key>NSBonjourServices</key><array><string>_airplay._tcp</string><string>_remotepairing._tcp</string><string>_adb-tls-pairing._tcp</string><string>_adb-tls-connect._tcp</string></array>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST

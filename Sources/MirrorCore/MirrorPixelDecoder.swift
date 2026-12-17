@@ -39,10 +39,14 @@ final class MirrorPixelDecoder {
 
     func displayFrame(_ sample: CMSampleBuffer, keyFrame: Bool) throws -> CMSampleBuffer? {
         guard let pixels = try decode(sample, keyFrame: keyFrame) else { return nil }
+        return try Self.displaySample(pixels, time: sample.presentationTimeStamp)
+    }
+
+    static func displaySample(_ pixels: CVPixelBuffer, time: CMTime) throws -> CMSampleBuffer {
         var description: CMVideoFormatDescription?
         guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixels,
             formatDescriptionOut: &description) == noErr, let description else { throw MirrorError.decode }
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: sample.presentationTimeStamp,
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time,
                                         decodeTimeStamp: .invalid)
         var frame: CMSampleBuffer?
         guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixels,

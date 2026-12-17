@@ -1,0 +1,82 @@
+import CoreMedia
+import CoreVideo
+import Darwin
+import XCTest
+@testable import MirrorCore
+
+final class IOSFeaturesTests: XCTestCase {
+    func testDiscoveryRequiresCompleteIdentityAndPreservesRepeatedTags() throws {
+        func field(_ value: String) -> Data { Data([UInt8(value.utf8.count)]) + Data(value.utf8) }
+        let id = field("Identifier=phone"), first = field("authTag=first==")
+        let txt = id + first + field("other=3") + field("AUTHTAG=second")
+        let ad = try XCTUnwrap(IOSAdvertisement(txt))
+        XCTAssertEqual(ad.identifier, "phone")
+        XCTAssertEqual(ad.tags, ["first==", "second"])
+        for bad in [id, first, id + field("authTag="), txt + Data([3, 65]), field("identifier=\0") + first] {
+            XCTAssertNil(IOSAdvertisement(bad))
+        }
+    }
+
+    func testNumericEndpointsPreservePortAndIPv6Scope() {
+        var v4 = sockaddr_in()
+        v4.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        v4.sin_family = sa_family_t(AF_INET); v4.sin_port = UInt16(4321).bigEndian
+        inet_pton(AF_INET, "192.0.2.1", &v4.sin_addr)
+        XCTAssertEqual(IOSAdvertisement.endpoint(withUnsafeBytes(of: &v4) { Data($0) }), "192.0.2.1:4321")
+        var v6 = sockaddr_in6()
+        v6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        v6.sin6_family = sa_family_t(AF_INET6); v6.sin6_port = UInt16(1234).bigEndian
+        inet_pton(AF_INET6, "fe80::1", &v6.sin6_addr); v6.sin6_scope_id = 1
+        XCTAssertEqual(IOSAdvertisement.endpoint(withUnsafeBytes(of: &v6) { Data($0) }), "[fe80::1%1]:1234")
+        XCTAssertNil(IOSAdvertisement.endpoint(Data([0, UInt8(AF_INET)])))
+    }
+
+    func testVideoSettingsRoundTripAndBounds() throws {
+        var settings = IOSVideoSettings()
+        settings.longEdge = 960; settings.fps = 60; settings.mbps = 80
+        XCTAssertEqual(try JSONDecoder().decode(IOSVideoSettings.self, from: JSONEncoder().encode(settings)), settings)
+        XCTAssertEqual(settings.dimensions(1216, 2656).0, 438)
+        XCTAssertEqual(settings.dimensions(2656, 1216).0, 960)
+        XCTAssertEqual(settings.dimensions(400, 720).1, 720)
+        XCTAssertEqual(settings.frameRate, 60); XCTAssertEqual(settings.bitrate, 80)
+        settings.fps = 61; settings.mbps = -1; settings.longEdge = 1
+        XCTAssertEqual(settings.frameRate, 0); XCTAssertEqual(settings.bitrate, 0)
+        XCTAssertEqual(settings.dimensions(1216, 2656).1, 2656)
+    }
+
+    func testVideoLimitDoesNotDelayRotation() throws {
+        func sample(_ width: Int, _ height: Int) throws -> CMSampleBuffer {
+            var pixels: CVPixelBuffer?
+            XCTAssertEqual(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixels), kCVReturnSuccess)
+            return try MirrorPixelDecoder.displaySample(XCTUnwrap(pixels), time: .zero)
+        }
+        var settings = IOSVideoSettings(); settings.fps = 15; settings.longEdge = 320
+        let filter = IOSVideoFilter(settings), portrait = try sample(360, 640)
+        let a = try XCTUnwrap(filter.process(portrait, time: 1)?.imageBuffer)
+        XCTAssertEqual(CVPixelBufferGetWidth(a), 180); XCTAssertEqual(CVPixelBufferGetHeight(a), 320)
+        XCTAssertNil(try filter.process(portrait, time: 1.01))
+        XCTAssertNotNil(try filter.process(portrait, time: 1.08))
+        let b = try XCTUnwrap(filter.process(sample(640, 360), time: 1.09)?.imageBuffer)
+        XCTAssertEqual(CVPixelBufferGetWidth(b), 320); XCTAssertEqual(CVPixelBufferGetHeight(b), 180)
+    }
+
+    func testVideoReaderRejectsBadLengthsAndIncompleteFrames() throws {
+        let pipe = Pipe(), handle = pipe.fileHandleForReading
+        try pipe.fileHandleForWriting.write(contentsOf: Data([1, 2, 3]))
+        try pipe.fileHandleForWriting.close()
+        XCTAssertThrowsError(try IOSVideoReader.read(handle, count: 0))
+        XCTAssertThrowsError(try IOSVideoReader.read(handle, count: (16 << 20) + 1))
+        XCTAssertEqual(try IOSVideoReader.read(handle, count: 2), Data([1, 2]))
+        XCTAssertThrowsError(try IOSVideoReader.read(handle, count: 2))
+    }
+
+    func testSystemPanelsUseOppositeSidesOfTopEdge() throws {
+        for control in [true, false] {
+            let steps = MirrorGesture.systemPanel(controlCenter: control).steps
+            let start = try XCTUnwrap(steps.first?.points.first), end = try XCTUnwrap(steps.last?.points.first)
+            XCTAssertEqual(start.y, 0); XCTAssertEqual(start.x > 0.5, control)
+            XCTAssertEqual(start.x, end.x); XCTAssertTrue((0...1).contains(start.x))
+            XCTAssertTrue((0.5...1).contains(end.y)); XCTAssertGreaterThan(steps.last?.milliseconds ?? 0, 0)
+        }
+    }
+}

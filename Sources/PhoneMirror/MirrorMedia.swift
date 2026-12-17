@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class MirrorMedia: ObservableObject {
     private static var pending = [UUID: Task<Void, Never>]()
+    var recordingMbps = 0
     private var latest: CVPixelBuffer?
     @Published private(set) var recording = false
     @Published private(set) var saving = false
@@ -129,7 +130,7 @@ final class MirrorMedia: ObservableObject {
         choose(.quickTimeMovie) { [weak self] url in
             guard let self else { return }
             let first = try pixels()
-            let movie = try MirrorMovie(destination: url, first: first)
+            let movie = try MirrorMovie(destination: url, first: first, mbps: recordingMbps)
             let id = UUID()
             seconds = 0
             recording = true

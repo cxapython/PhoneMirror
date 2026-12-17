@@ -17,17 +17,26 @@ struct DeviceWindow: View {
     @State private var query = ""
     @State private var selection: Device.ID?
     @State private var showTools = false
+    @State private var showConnect = false
+    @State private var connectionDevice: Device?
+    @State private var showHistory = false
+    @State private var filesDevice: Device?
+    @State private var diagnostic: String?
+    @State private var editingName: Device?
+    @State private var nickname = ""
+    @AppStorage("android.firstADBPrompt") private var prompted = false
     @State private var showSettings = false
     @State private var screenshotDevice: Device?
     @State private var hierarchyDevice: Device?
     @State private var logsDevice: Device?
     @State private var showNativePhone = false
+    @State private var showPhoneWiFi = false
     @State private var showAirPlay = false
     let mirrors: LocalMirrors
     @State private var appsDevice: Device?
     @AppStorage("mirror.autoRefresh") private var autoRefresh = true
 
-    private var devices: [Device] { model.report?.devices ?? [] }
+    private var devices: [Device] { model.devices }
     private var filteredDevices: [Device] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return devices.filter { device in
@@ -52,6 +61,7 @@ struct DeviceWindow: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .toolbar {
             ToolbarItemGroup {
+                Button { showHistory = true } label: { Label("历史设备", systemImage: "clock.arrow.circlepath") }.help("历史设备")
                 Button { model.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .disabled(model.scanning)
                     .help("刷新设备（⌘R）")
@@ -67,17 +77,40 @@ struct DeviceWindow: View {
                 Button("完成") { showSettings = false }.keyboardShortcut(.defaultAction).padding([.bottom, .trailing], 16)
             }
         }
+        .sheet(isPresented: $showConnect) { AndroidConnectionSheet(model: model, device: connectionDevice) }
+        .sheet(isPresented: $showHistory) { DeviceHistorySheet(model: model) }
+        .sheet(item: $filesDevice) { device in AndroidFilesSheet(device: device, scanner: DeviceScanner(overrides: model.overrides)) }
+        .alert("设备昵称", isPresented: Binding(get: { editingName != nil }, set: { if !$0 { editingName = nil } }), presenting: editingName) { device in
+            TextField("留空恢复原名", text: $nickname)
+            Button("取消", role: .cancel) {}
+            Button("保存") { model.nickname(device, nickname) }
+        }
+        .alert("控制权限诊断", isPresented: Binding(get: { diagnostic != nil }, set: { if !$0 { diagnostic = nil } })) {
+            Button("完成") { diagnostic = nil }
+        } message: { Text(diagnostic ?? "") }
         .sheet(isPresented: $showTools) { ToolsSheet(model: model) }
         .sheet(item: $screenshotDevice) { device in ScreenshotSheet(device: device, scanner: DeviceScanner(overrides: model.overrides)) }
         .sheet(item: $hierarchyDevice) { device in AndroidHierarchySheet(device: device, scanner: DeviceScanner(overrides: model.overrides)) }
         .sheet(item: $logsDevice) { device in DeviceLogsSheet(device: device, scanner: DeviceScanner(overrides: model.overrides)) }
-        .sheet(item: $appsDevice) { device in DeviceAppsSheet(device: device, scanner: DeviceScanner(overrides: model.overrides)) }
+        .sheet(item: $appsDevice) { device in DeviceAppsSheet(device: device, scanner: DeviceScanner(overrides: model.overrides)) { package in
+            mirrors.show(device, using: model, app: package)
+        } }
         .sheet(isPresented: $showAirPlay) { AirPlaySheet() }
+        .sheet(isPresented: $showPhoneWiFi) {
+            IOSConnectionSheet(model: model) { mirrors.show($0, using: model, wireless: true) }
+        }
         .sheet(isPresented: $showNativePhone) {
             NativePhonePicker { mirrors.show($0, using: model) }
         }
-        .task { selectAvailable(); model.refresh() }
+        .task { selectAvailable(); model.refresh(); promptADB() }
+        .onChange(of: model.report?.timestamp) { _ in promptADB() }
         .onChange(of: filteredDevices.map(\.id)) { _ in selectAvailable() }
+    }
+
+    private func promptADB() {
+        guard !prompted, model.overrides.adb.isEmpty, model.report?.tools.contains(where: { $0.platform == .android && $0.paths.isEmpty }) == true else { return }
+        prompted = true
+        showConnect = true
     }
 
     private func selectAvailable() {
@@ -99,10 +132,14 @@ struct DeviceWindow: View {
                 Text("Android 与 iPhone · 双击设备打开").font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
+            Button { connectionDevice = selected; showConnect = true } label: { Label("连接 Android", systemImage: "wifi") }
+                .help("ADB 安装、扫码、六位码和 USB 切换 Wi-Fi")
             Button { showAirPlay = true } label: { Label("AirPlay", systemImage: "airplayvideo") }
                 .help("iPhone 无线投屏到这台 Mac")
-            Button("iPhone 直连…") { showNativePhone = true }
-                .help("通过 macOS 查找 USB 屏幕，不需要 libimobiledevice")
+            Menu("连接 iPhone") {
+                Button("iPhone 直连…") { showNativePhone = true }
+                Button("Wi-Fi 投屏与控制…") { showPhoneWiFi = true }
+            }.fixedSize()
             Button {
                 if let selected { mirrors.show(selected, using: model) }
             } label: { Label("本机投屏", systemImage: "display") }
@@ -177,7 +214,15 @@ struct DeviceWindow: View {
                 Text("设备详情").font(.headline)
                 if let device = selected {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(device.name).font(.title2.bold()).textSelection(.enabled)
+                        HStack {
+                            Text(device.name).font(.title2.bold()).textSelection(.enabled)
+                            if device.connection == .connected {
+                                Button {
+                                    nickname = model.history.first { $0.id == device.id }?.nickname ?? ""
+                                    editingName = device
+                                } label: { Image(systemName: "pencil") }.buttonStyle(.borderless).help("设置昵称")
+                            }
+                        }
                         ConnectionLabel(connection: device.connection)
                     }
                     Divider()
@@ -206,14 +251,24 @@ struct DeviceWindow: View {
                             mirrors.show(device, using: model)
                         } label: { Label("本机实时投屏", systemImage: "display") }
                             .help(device.platform == .ios ? "原生 USB 投屏，可选 WDA 或实验性免签 HID 控制" : "在 Mac 上实时查看 Android 画面，可选手动控制")
+                        if device.platform == .ios {
+                            Button { showPhoneWiFi = true } label: { Label("Wi-Fi 投屏与控制", systemImage: "wifi") }
+                        }
                         if device.platform == .android {
+                            Button { filesDevice = device } label: { Label("文件管理", systemImage: "folder") }
+                            Button {
+                                Task {
+                                    do { diagnostic = try await DeviceScanner(overrides: model.overrides).androidDiagnostics(device) }
+                                    catch { diagnostic = error.localizedDescription }
+                                }
+                            } label: { Label("控制权限诊断", systemImage: "stethoscope") }
                             Button { hierarchyDevice = device } label: { Label("界面节点", systemImage: "list.bullet.indent") }
                                 .help("在这台 Mac 上查看 Android 设备的当前界面节点")
                         }
                         Button { logsDevice = device } label: { Label("\(device.platform.rawValue) 日志", systemImage: "doc.text.magnifyingglass") }
                             .help("查看设备日志，不会上传")
-                        Button { appsDevice = device } label: { Label("应用管理", systemImage: "square.grid.2x2") }
-                            .help(device.platform == .ios ? "查看系统登记的应用，或向 LiveContainer 导入 IPA" : "查看已安装应用或在本机确认后安装 APK")
+                        Button { appsDevice = device } label: { Label(device.platform == .android ? "应用启动器与安装" : "应用管理", systemImage: "square.grid.2x2") }
+                            .help(device.platform == .ios ? "查看系统登记的应用，或向 LiveContainer 导入 IPA" : "搜索应用，在手机启动、独立开窗或安装 APK")
                     }
                     if let hint = device.hint {
                         Text(hint).font(.callout).foregroundStyle(.secondary)

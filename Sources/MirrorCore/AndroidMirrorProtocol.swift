@@ -18,9 +18,24 @@ public struct AndroidMirrorSize: Equatable, Sendable {
 }
 
 public enum AndroidMirrorKey: UInt32, Sendable {
-    case back = 4, home = 3, overview = 187
+    case back = 4, home = 3, overview = 187, sleep = 223, wake = 224
+    case tab = 61, space = 62, forwardDelete = 112, pageUp = 92, pageDown = 93, lineStart = 122, lineEnd = 123
     case volumeUp = 24, volumeDown = 25, mute = 164, power = 26, enter = 66, backspace = 67
     case up = 19, down = 20, left = 21, right = 22, playPause = 85, notifications = 83
+}
+
+public enum AndroidControl: Equatable, Sendable {
+    case key(AndroidMirrorKey, shift: Bool = false), character(String), undo, redo
+    case notifications, quickSettings, collapse, rotate, display(on: Bool)
+
+    // Panel and display operations affect the physical phone, not a virtual app display.
+    var requiresMainDisplay: Bool {
+        switch self {
+        case .notifications, .quickSettings, .collapse, .rotate, .display,
+             .key(.power, _), .key(.sleep, _), .key(.wake, _), .key(.notifications, _): return true
+        default: return false
+        }
+    }
 }
 
 enum MirrorPacket: Equatable {
@@ -84,6 +99,23 @@ enum MirrorInput {
         return data
     }
 
+    // scrcpy 5.0.1, ControlMessageReader. Character injection never writes a clipboard.
+    static func command(_ command: AndroidControl) -> Data? {
+        switch command {
+        case let .key(key, shift): return keyCode(key.rawValue, meta: shift ? 1 : 0)
+        case let .character(value):
+            guard value.utf8.count == 1, let byte = value.utf8.first, (32...126).contains(byte) else { return nil }
+            return Data([1, 0, 0, 0, 1, byte])
+        case .undo: return keyCode(54, meta: 0x1000) // Ctrl+Z
+        case .redo: return keyCode(54, meta: 0x1001) // Ctrl+Shift+Z
+        case .notifications: return Data([5])
+        case .quickSettings: return Data([6])
+        case .collapse: return Data([7])
+        case .display(let on): return Data([10, on ? 1 : 0])
+        case .rotate: return Data([11])
+        }
+    }
+
     static func key(_ key: AndroidMirrorKey) -> Data { keyCode(key.rawValue) }
 
     private static func keyCode(_ code: UInt32, meta: UInt32 = 0) -> Data {
@@ -97,14 +129,16 @@ enum MirrorInput {
         return data
     }
 
-    static func paste(_ text: String) -> Data? {
+    static func selectAll() -> Data { keyCode(29, meta: 0x1000) } // KEYCODE_A + META_CTRL_ON
+
+    static func paste(_ text: String, insert: Bool = true) -> Data? {
         let bytes = text.utf8
         guard !bytes.isEmpty, bytes.count <= 4096, bytes.allSatisfy({ byte in
             byte != 127 && (byte >= 32 || byte == 9 || byte == 10 || byte == 13)
         }) else { return nil }
         var data = Data([9])
         append(UInt64(0), to: &data) // No clipboard acknowledgement requested.
-        data.append(1) // Paste into the focused Android field.
+        data.append(insert ? 1 : 0) // Auto-sync never types into the focused field.
         append(UInt32(bytes.count), to: &data)
         data.append(contentsOf: bytes)
         return data

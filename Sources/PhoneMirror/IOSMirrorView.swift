@@ -36,7 +36,7 @@ private final class IOSMirrorFrames: @unchecked Sendable {
 }
 
 @MainActor
-private final class IOSMirrorModel: ObservableObject {
+final class IOSMirrorModel: ObservableObject {
     @Published private(set) var frameSize: CGSize?
     @Published private(set) var failure: String?
     @Published private(set) var audioEnabled = false
@@ -52,6 +52,28 @@ private final class IOSMirrorModel: ObservableObject {
     let layer = AVSampleBufferDisplayLayer()
     let media = MirrorMedia()
     private var session: IOSMirrorSession?
+    private var streaming: IOSHIDControl?
+    private var firstFrameTimeout: Task<Void, Never>?
+    private(set) var wireless = false
+    @Published private(set) var settings = IOSVideoSettings()
+    var coreVideo: Bool { wireless || settings.bitrate > 0 }
+    func apply(_ value: IOSVideoSettings, to device: Device) {
+        guard !media.recording else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: "ios.video." + device.id)
+        start(device)
+    }
+    func press(_ action: IOSDeviceButton) {
+        guard controlEnabled, let hid, game.mode == .idle else { return }
+        hid.cancelInput(); controlError = nil
+        if action == .power { endTyping() }
+        if action == .softwareKeyboard && !typing { toggleTyping() }
+        if !hid.press(action) { controlError = "系统按键发送失败。" }
+    }
+    func panel(_ controlCenter: Bool) {
+        guard let frameSize, controlEnabled else { return }
+        cancelHIDInput()
+        gesture(.systemPanel(controlCenter: controlCenter), source: frameSize)
+    }
     private var attempt: Task<Void, Never>?
     private var revision = 0
     private var pendingRelease: Task<Void, Never>?
@@ -61,12 +83,109 @@ private final class IOSMirrorModel: ObservableObject {
     @Published private(set) var releasingStream = false
     @Published private(set) var repairing = false
     let game = IOSGameMode()
-    @Published var portOnRight = true {
-        didSet { hid?.orientation = hidOrientation }
-    }
+    let clipboard: MirrorClipboard
+    @Published var landscapeMode = IOSLandscapeMode.automatic { didSet { applyOrientation() } }
+    @Published private(set) var detected: IOSHIDOrientation?
+    private var lastLandscape: IOSHIDOrientation?
+    @Published private(set) var typing = false
+    @Published private(set) var dimmed = false
+    @Published private(set) var changingBrightness = false
+    @Published private(set) var copying = false
+    private var pasteOnReady = false
+    private var keyboard = IOSKeyboard()
+
     var hidOrientation: IOSHIDOrientation {
-        IOSHIDOrientation(frame: frameSize ?? .zero, portOnRight: portOnRight)
+        landscapeMode.resolve(frame: frameSize ?? .zero, detected: lastLandscape)
     }
+    var automaticTitle: String {
+        guard controlEnabled else { return "自动识别" }
+        switch detected {
+        case .portRight: return "自动 · 朝右"
+        case .portLeft: return "自动 · 朝左"
+        default: return lastLandscape == .portLeft ? "自动 · 暂用左" : "自动 · 暂用右"
+        }
+    }
+    private func applyOrientation() {
+        guard let hid, let frameSize, hid.orientation != hidOrientation else { return }
+        hid.orientation = hidOrientation
+        game.resetAfterRotation(size: frameSize)
+    }
+
+    func endTyping() {
+        clipboard.cancelQueuedAction()
+        pasteOnReady = false
+        if typing { hid?.endKeyboard() }
+        typing = false
+        keyboard = IOSKeyboard()
+    }
+
+    func toggleTyping() {
+        guard game.mode == .idle, controlEnabled, hid != nil else { return }
+        if typing { endTyping() } else { typing = true; controlError = nil }
+    }
+
+    func handleKeyboard(_ event: NSEvent) -> Bool {
+        guard typing, game.mode == .idle, let hid,
+              event.type == .keyDown || event.type == .keyUp || event.type == .flagsChanged else { return false }
+        if event.type == .keyDown {
+            if event.keyCode == 53 { endTyping(); return true }
+            if !event.modifierFlags.intersection([.command, .option]).isEmpty { return false }
+            if event.isARepeat { return true } // iOS handles held keys.
+        }
+        if let report = keyboard.report(code: event.keyCode, type: event.type, flags: event.modifierFlags) {
+            pasteOnReady = false
+            if !hid.sendKeys(report) { endTyping(); controlError = "键盘发送失败，请重新开启控制。" }
+        }
+        return event.type != .flagsChanged && event.modifierFlags.intersection([.command, .option]).isEmpty
+    }
+
+    private func sendClipboard(_ text: String, insert: Bool) -> Bool {
+        guard !copying, game.mode == .idle, controlEnabled, let hid else { return false }
+        if insert && typing { keyboard = IOSKeyboard(); _ = hid.sendKeys([]) }
+        guard hid.writeClipboard(text) else { return false }
+        if insert { controlError = nil }
+        copying = true
+        pasteOnReady = insert
+        return true
+    }
+
+    func toggleBrightness() {
+        guard !changingBrightness, let hid else { return }
+        guard hid.setDimmed(!dimmed) else { controlError = "无法发送调光指令。"; return }
+        controlError = nil
+        changingBrightness = true
+    }
+
+    private func receive(_ event: IOSHIDEvent) {
+        switch event {
+        case .orientation(let value):
+            // Never flip an active game just because a poll timed out.
+            if let value { lastLandscape = value == .portrait ? nil : value }
+            detected = value
+            applyOrientation()
+        case .dimmed(let value):
+            changingBrightness = false
+            dimmed = value
+        case .brightnessError:
+            changingBrightness = false
+            controlError = "iPhone 未完成调光，请检查手机亮度。"
+        case .buttonError: controlError = "iPhone 未接受系统按键。"
+        case .keyboardError:
+            endTyping()
+            controlError = "iPhone 未接受 HID 键盘输入，请检查开发者服务。"
+        case .clipboardReady:
+            copying = false
+            if pasteOnReady && game.mode == .idle && hid?.pasteClipboard() != true {
+                controlError = "文本已写入手机剪贴板，请在手机上粘贴。"
+            }
+            pasteOnReady = false
+        case .clipboardError:
+            copying = false
+            pasteOnReady = false
+            controlError = "iPhone 剪贴板服务不可用，未发送粘贴快捷键。"
+        }
+    }
+
     private var hid: IOSHIDControl?
     private var control: IOSWDAControl?
     private var controlRevision = 0
@@ -74,21 +193,29 @@ private final class IOSMirrorModel: ObservableObject {
     private var gestureTask: Task<Void, Never>?
     private var disconnecting: Task<Void, Never>?
 
-    init(pendingRelease: Task<Void, Never>?) {
+    init(pendingRelease: Task<Void, Never>?, board: NSPasteboard = .general) {
+        clipboard = MirrorClipboard(limit: IOSHIDControl.clipboardLimit, board: board)
         self.pendingRelease = pendingRelease
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = NSColor.black.cgColor
     }
 
-    func start(_ device: Device) {
+    func start(_ device: Device, wireless: Bool? = nil) {
         let previous = stop()
+        if let wireless { self.wireless = wireless }
+        let data = UserDefaults.standard.data(forKey: "ios.video." + device.id)
+        settings = data.flatMap { try? JSONDecoder().decode(IOSVideoSettings.self, from: $0) } ?? IOSVideoSettings()
+        media.recordingMbps = settings.bitrate
+        if coreVideo { useHID = true }
+        let advanced = coreVideo
+        let filter = IOSVideoFilter(settings)
         failure = nil
         controlError = nil
         let expected = revision
         attempt = Task { [weak self] in
             await previous?.value
             guard !Task.isCancelled else { return }
-            if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            if !advanced && AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
                 _ = await AVCaptureDevice.requestAccess(for: .video)
             }
             guard let self, self.revision == expected, !Task.isCancelled else { return }
@@ -96,18 +223,50 @@ private final class IOSMirrorModel: ObservableObject {
                 guard let self, self.revision == expected else { return }
                 self.display(sample, width: width, height: height)
             }
-            do {
-                self.session = try IOSMirrorSession.start(device: device) { [weak self] event in
-                    switch event {
-                    case let .frame(sample, width, height): frames.offer(sample, width: width, height: height)
-                    case .ended(let message):
+            let callback: @Sendable (IOSMirrorSession.Event) -> Void = { [weak self] event in
+                switch event {
+                case let .frame(sample, _, _):
+                    do {
+                        guard let output = try filter.process(sample) else { return }
+                        guard let pixels = output.imageBuffer else { return }
+                        frames.offer(output, width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+                    } catch {
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.revision == expected else { return }
-                            self.fail(message)
+                            self.fail("无法处理 iPhone 画面，请恢复默认画质后重试。")
                         }
                     }
+                case .ended(let message):
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.revision == expected else { return }
+                        self.fail(message)
+                    }
+                }
+            }
+            do {
+                if advanced {
+                    let controller = IOSHIDControl()
+                    let ended: @MainActor () -> Void = { [weak self] in
+                        guard let self, self.revision == expected else { return }
+                        self.fail("iPhone 屏幕连接已断开，请检查设备和网络。")
+                    }
+                    if self.wireless {
+                        try await controller.mirrorWiFi(device, settings: self.settings, video: callback, onExit: ended)
+                    } else {
+                        try await controller.mirrorUSB(device, settings: self.settings, video: callback, onExit: ended)
+                    }
+                    guard self.revision == expected else { await controller.disconnect(); return }
+                    self.streaming = controller
+                    self.firstFrameTimeout = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(10))
+                        guard !Task.isCancelled, let self, self.revision == expected, self.frameSize == nil else { return }
+                        self.fail("未收到可解码的 HEVC 画面。请检查手机，或恢复默认画质后使用 USB。")
+                    }
+                } else {
+                    self.session = try IOSMirrorSession.start(device: device, callback: callback)
                 }
             } catch {
+                guard self.revision == expected else { return }
                 self.fail(error.localizedDescription)
             }
         }
@@ -122,8 +281,12 @@ private final class IOSMirrorModel: ObservableObject {
         guard renderer.isReadyForMoreMediaData else { return }
         renderer.enqueue(sample)
         media.display(sample)
-        let size = CGSize(width: width, height: height)
+        updateFrameSize(CGSize(width: width, height: height))
+    }
+
+    func updateFrameSize(_ size: CGSize) {
         if frameSize != size {
+            if size.width <= size.height { lastLandscape = nil; detected = nil }
             // Release any held fingers before changing the picture geometry. Keep
             // the USB session alive so rotating into a game needs no reconnect.
             game.exit()
@@ -140,18 +303,30 @@ private final class IOSMirrorModel: ObservableObject {
 
     @discardableResult
     func stop() -> Task<Void, Never>? {
+        firstFrameTimeout?.cancel(); firstFrameTimeout = nil
+        let remote = streaming
+        let attached = remote != nil && remote === hid
+        streaming = nil
         let pending = stopControl()
+        let opening = attempt
         revision += 1
         attempt?.cancel()
         attempt = nil
         media.stop()
-        if let session {
+        if let remote {
+            pendingRelease = Task {
+                await pending?.value
+                if !attached { await remote.disconnect() }
+            }
+        } else if let session {
             pendingRelease = Task {
                 await session.stopAndWait()
                 await pending?.value
             }
         } else if let pending {
             pendingRelease = pending
+        } else if let opening {
+            pendingRelease = Task { await opening.value }
         }
         session = nil
         audioEnabled = false
@@ -189,6 +364,17 @@ private final class IOSMirrorModel: ObservableObject {
         streamConflict = nil
         repairOption = nil
         controlError = nil
+        if let streaming {
+            guard frameSize != nil else { return }
+            if enabled { attachHID(streaming) }
+            else {
+                if dimmed || changingBrightness { _ = streaming.setDimmed(false) }
+                streaming.cancelInput(); endTyping(); streaming.endKeyboard(); streaming.onEvent = nil
+                hid = nil; _ = stopControl()
+            }
+            return
+        }
+        if coreVideo { return }
         if !enabled { stopControl(); return }
         guard frameSize != nil, !controlEnabled, !controlBusy else { return }
         let expected = controlRevision
@@ -205,9 +391,7 @@ private final class IOSMirrorModel: ObservableObject {
                         self.stopControl()
                     }
                     if let self, self.controlRevision == expected {
-                        controller.orientation = self.hidOrientation
-                        self.hid = controller
-                        self.controlEnabled = true
+                        self.attachHID(controller)
                     } else { await controller.disconnect() }
                 } catch {
                     if let self, self.controlRevision == expected {
@@ -251,18 +435,42 @@ private final class IOSMirrorModel: ObservableObject {
         }
     }
 
+    func attachHID(_ controller: IOSHIDControl) {
+        hid = controller
+        controller.orientation = hidOrientation
+        clipboard.connect(read: { [weak self] action, reply in
+            guard let self, !self.copying, self.game.mode == .idle, let hid = self.hid else { return false }
+            if action != .current && self.typing { self.keyboard = IOSKeyboard(); _ = hid.sendKeys([]) }
+            return hid.readClipboard(action, reply: reply)
+        }, write: { [weak self] text, insert in
+            self?.sendClipboard(text, insert: insert) == true
+        }, select: { [weak self] in
+            guard let self, self.game.mode == .idle, let hid = self.hid else { return false }
+            self.keyboard = IOSKeyboard()
+            return hid.selectAll()
+        })
+        controller.onEvent = { [weak self, weak controller] event in
+            guard let self, let controller, self.hid === controller else { return }
+            self.receive(event)
+        }
+        controlEnabled = true
+    }
+
     func editGame() {
         guard let hid, controlEnabled, hidOrientation != .portrait else { return }
+        endTyping()
         game.edit(using: hid)
     }
 
     func startGame() {
         guard let hid, controlEnabled, let frameSize else { return }
+        endTyping()
         game.start(using: hid, size: frameSize)
     }
 
     func beginPointer(_ point: CGPoint) -> MirrorPointer? {
-        game.mode == .idle ? hid?.beginPointer(at: point) : nil
+        pasteOnReady = false
+        return game.mode == .idle ? hid?.beginPointer(at: point) : nil
     }
     func cancelHIDInput() { hid?.cancelInput() }
 
@@ -307,6 +515,13 @@ private final class IOSMirrorModel: ObservableObject {
     @discardableResult
     private func stopControl() -> Task<Void, Never>? {
         game.exit()
+        endTyping()
+        clipboard.disconnect()
+        detected = nil
+        lastLandscape = nil
+        dimmed = false
+        changingBrightness = false
+        copying = false
         controlRevision += 1
         streamConflict = nil
         repairOption = nil
@@ -341,10 +556,15 @@ private final class IOSMirrorModel: ObservableObject {
 }
 
 // Route events only from this mirror, without system-wide keyboard hooks.
-private final class IOSPlaybackWindow: NSWindow {
-    weak var game: IOSGameMode?
+private final class IOSPlaybackWindow: MirrorPlaybackWindow {
+    override var allowsWindowShortcuts: Bool { model?.game.mode == .idle }
+    weak var model: IOSMirrorModel?
+    private var routesInput: Bool {
+        isKeyWindow && !ignoresMouseEvents && attachedSheet == nil && !(firstResponder is NSTextView)
+    }
     override func sendEvent(_ event: NSEvent) {
-        if isKeyWindow, game?.handle(event) == true { return }
+        if isKeyWindow, model?.game.handle(event) == true { return }
+        if routesInput, model?.handleKeyboard(event) == true { return }
         if event.type == .mouseMoved, NSEvent.pressedMouseButtons == 0,
            let mirror = delegate as? IOSMirrorWindow, mirror.isFullScreen,
            let view = contentView {
@@ -359,47 +579,57 @@ private final class IOSPlaybackWindow: NSWindow {
 @MainActor
 final class IOSMirrorWindow: NSObject, ObservableObject, NSWindowDelegate {
     fileprivate let topEdge = PassthroughSubject<Void, Never>()
-    private(set) var window: NSWindow?
+    private(set) var window: MirrorPlaybackWindow?
     private var model: IOSMirrorModel?
-    @Published private(set) var pinned = false
-    func pin() {
-        pinned.toggle()
-        window?.level = pinned ? .floating : .normal
-    }
     @Published private(set) var isFullScreen = false
     @Published private(set) var transitioning = false
     var onClose: ((Task<Void, Never>?) -> Void)?
 
-    func show(device: Device, scanner: DeviceScanner, pendingRelease: Task<Void, Never>?) {
+    func show(device: Device, scanner: DeviceScanner, pendingRelease: Task<Void, Never>?, wireless: Bool = false) {
         let model = IOSMirrorModel(pendingRelease: pendingRelease)
         let window = IOSPlaybackWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "本机实时投屏 · \(device.name)"
+        window.title = (wireless ? "Wi-Fi 投屏 · " : "本机实时投屏 · ") + device.name
         window.minSize = NSSize(width: 560, height: 320)
         window.collectionBehavior = [.fullScreenPrimary]
         window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
-        window.game = model.game
-        window.contentView = NSHostingView(rootView: IOSMirrorView(device: device, scanner: scanner, model: model, controller: self, game: model.game))
+        window.clipboard = model.clipboard
+        window.model = model
+        window.onPassThrough = { [weak model] in
+            model?.game.exit()
+            model?.endTyping()
+            model?.cancelHIDInput()
+        }
+        window.contentView = NSHostingView(rootView: IOSMirrorView(device: device, scanner: scanner, model: model, effects: window.effects, controller: self, game: model.game))
         window.delegate = self
         self.window = window
         self.model = model
         window.center()
         window.makeKeyAndOrderFront(nil)
-        model.start(device)
+        model.start(device, wireless: wireless)
     }
 
     func toggleFullScreen() { if !transitioning { window?.toggleFullScreen(nil) } }
     func close() { window?.performClose(nil) }
     func windowDidResignKey(_ notification: Notification) {
         if model?.game.mode == .playing { model?.game.exit() }
+        model?.endTyping()
         model?.cancelHIDInput()
     }
-    func windowWillEnterFullScreen(_ notification: Notification) { model?.game.exit(); transitioning = true }
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        transitioning = true
+        model?.game.exit()
+        window?.effects.setFullScreen(true)
+    }
     func windowWillExitFullScreen(_ notification: Notification) { model?.game.exit(); transitioning = true }
     func windowDidEnterFullScreen(_ notification: Notification) { isFullScreen = true; transitioning = false }
-    func windowDidExitFullScreen(_ notification: Notification) { isFullScreen = false; transitioning = false }
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) { transitioning = false }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        window?.effects.setFullScreen(false)
+        isFullScreen = false
+        transitioning = false
+    }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { self.window?.effects.setFullScreen(false); transitioning = false }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { transitioning = false }
 
     func finishBeforeQuit() -> Task<Void, Never>? { model?.stop() }
@@ -417,9 +647,11 @@ private struct IOSMirrorView: View {
     let device: Device
     let scanner: DeviceScanner
     @ObservedObject var model: IOSMirrorModel
+    @ObservedObject var effects: MirrorWindowEffects
     @ObservedObject var controller: IOSMirrorWindow
     @ObservedObject var game: IOSGameMode
     @State private var settingsVisible = false
+    @State private var qualityVisible = false
     @State private var confirmRepair = false
     @State private var confirmRelease = false
     @State private var toolbarHidden = false
@@ -443,6 +675,7 @@ private struct IOSMirrorView: View {
     }
 
     private var modeTitle: String {
+        if model.wireless { return model.controlEnabled ? "Wi-Fi · HID" : "Wi-Fi · 只读" }
         guard model.controlEnabled else { return "USB · 只读" }
         return model.useHID ? "USB · HID" : "USB · WDA"
     }
@@ -453,9 +686,9 @@ private struct IOSMirrorView: View {
                 HStack {
                     Label(modeTitle, systemImage: "iphone")
                     controlSwitch
-                    audioSwitch
+                    if !model.coreVideo { audioSwitch }
                     Spacer()
-                    Button { controller.pin() } label: { Image(systemName: controller.pinned ? "pin.fill" : "pin") }.help("窗口置顶")
+                    MirrorWindowButtons(effects: effects).disabled(controller.transitioning)
                     Button("全屏") { controller.toggleFullScreen() }.disabled(controller.transitioning)
                     Button("关闭") { controller.close() }
                 }
@@ -472,15 +705,21 @@ private struct IOSMirrorView: View {
                             MirrorFrameRate(media: model.media)
                         }
                     }
-                }.padding(.horizontal, 12).padding(.bottom, 8)
+                }.controlSize(.small).padding(.horizontal, 12).padding(.bottom, 8)
                 accessoryErrors.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12)
             }
             ZStack(alignment: .topTrailing) {
                 MirrorGestureSurface(layer: model.layer, source: model.frameSize,
-                                     controlEnabled: model.controlEnabled && !controller.transitioning && game.mode == .idle,
+                                     controlEnabled: model.controlEnabled && !effects.appearance.ignoresMouse && !controller.transitioning && game.mode == .idle,
                                      inputOrientation: model.useHID ? model.hidOrientation : nil,
                                      beginPointer: livePointer,
                                      onGesture: model.gesture)
+                if model.typing && game.mode == .idle {
+                    Text("键盘直输 · Esc 退出")
+                        .font(.caption).foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(.black.opacity(0.6), in: Capsule()).padding(6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).allowsHitTesting(false)
+                }
                 if game.mode == .editing, let picture = model.frameSize {
                     GameLayoutOverlay(game: game, picture: picture)
                 } else if game.mode == .playing {
@@ -505,9 +744,15 @@ private struct IOSMirrorView: View {
                 .environment(\.colorScheme, .dark)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black)
+            .overlay(alignment: .top) { ClipboardNotice(clipboard: model.clipboard) }
             if game.mode == .editing { GameEditorBar(game: game, start: startGame) }
         }
+        .modifier(IOSShareDrop(device: device, scanner: scanner, wireless: model.wireless))
+        .sheet(isPresented: $qualityVisible) {
+            IOSVideoSheet(wireless: model.wireless, settings: model.settings) { model.apply($0, to: device) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            model.endTyping()
             if game.mode == .playing { game.exit() }
         }
         .onDisappear { game.exit() }
@@ -538,7 +783,8 @@ private struct IOSMirrorView: View {
             }
         }
         .onExitCommand {
-            if game.mode != .idle { game.exit() }
+            if model.typing { model.endTyping() }
+            else if game.mode != .idle { game.exit() }
             else if controller.isFullScreen { controller.toggleFullScreen() }
         }
     }
@@ -557,7 +803,7 @@ private struct IOSMirrorView: View {
         return VStack(alignment: .trailing, spacing: 6) {
             HStack {
                 controlSwitch
-                audioSwitch
+                if !model.coreVideo { audioSwitch }
                 Button("退出全屏") { controller.toggleFullScreen() }.disabled(controller.transitioning)
             }
             HStack { tools }
@@ -587,21 +833,52 @@ private struct IOSMirrorView: View {
 
     @ViewBuilder private var tools: some View {
         MirrorMediaButtons(media: model.media, available: model.frameSize != nil)
-        if !model.controlEnabled && !model.canCancel {
+        Button { qualityVisible = true } label: { Image(systemName: "slider.horizontal.3") }
+            .help("画质、帧率和码率").disabled(model.controlBusy || model.media.recording)
+        if model.controlEnabled {
+            Menu {
+                if model.useHID {
+                    Button("唤醒 / 锁屏") { model.press(.power) }.keyboardShortcut("l", modifiers: .option)
+                    Button("主页") { model.press(.home) }
+                    Button("显示 / 隐藏软键盘") { model.press(.softwareKeyboard) }.keyboardShortcut("k", modifiers: .command)
+                    Divider()
+                }
+                Button("通知中心") { model.panel(false) }
+                Button("控制中心") { model.panel(true) }
+            } label: { Image(systemName: "switch.2") }.fixedSize().help("iPhone 系统操作")
+        }
+        if !model.coreVideo && !model.controlEnabled && !model.canCancel {
             Picker("控制方式", selection: $model.useHID) {
                 Text("WDA").tag(false)
                 Text("免签 HID").tag(true)
             }.labelsHidden().frame(width: 108).disabled(model.controlBusy)
-                .help("免签 HID（实验）：需要兼容的 iOS 27 开发者服务、USB 信任和开发者模式。横屏时按充电口位置选择方向，无需安装 WDA。")
+                .help("免签 HID（实验）：需要兼容的 iOS 27 开发者服务、USB 信任和开发者模式。横屏方向自动识别，无需安装 WDA。")
+        }
+        if model.useHID, model.controlEnabled {
+            Button { model.toggleTyping() } label: {
+                Image(systemName: model.typing ? "keyboard.fill" : "keyboard")
+                    .foregroundStyle(model.typing ? Color.accentColor : Color.primary)
+            }
+            .keyboardShortcut("k", modifiers: .option)
+            .accessibilityLabel(model.typing ? "关闭键盘输入" : "开启键盘输入")
+            .help("键盘直输（⌥K）：先点击手机输入框，使用 iPhone 的硬件键盘布局。Esc 退出。")
+            MirrorClipboardMenu(clipboard: model.clipboard)
+            Button { model.toggleBrightness() } label: {
+                Image(systemName: model.changingBrightness ? "hourglass" : model.dimmed ? "sun.max.fill" : "sun.min")
+            }
+            .keyboardShortcut("d", modifiers: .option).disabled(model.changingBrightness)
+            .accessibilityLabel(model.dimmed ? "调亮手机" : "调暗手机")
+            .help(model.dimmed ? "调亮 iPhone 四档（⌥D），不恢复精确原值" : "调暗 iPhone（⌥D），不改变 Mac 画面亮度")
         }
         if model.useHID, model.hidOrientation != .portrait {
-            Picker("横屏方向", selection: $model.portOnRight) {
-                Text("充电口朝右").tag(true)
-                Text("充电口朝左").tag(false)
+            Picker("横屏方向", selection: $model.landscapeMode) {
+                Text(model.automaticTitle).tag(IOSLandscapeMode.automatic)
+                Text("充电口朝右").tag(IOSLandscapeMode.right)
+                Text("充电口朝左").tag(IOSLandscapeMode.left)
             }
             .labelsHidden().frame(width: 116)
             .accessibilityIdentifier("hidLandscapeDirection")
-            .help("按 iPhone 充电口的位置选择。若点击落在对角，切换方向即可，无需重新连接。")
+            .help("自动跟随 iPhone 界面方向。未识别时沿用上次横屏方向，首次默认朝右，也可手动选择。")
             if model.controlEnabled {
                 Button("游戏模式") { model.editGame() }
                     .help("编辑游戏键位，按 Esc 退出游戏模式")
@@ -670,7 +947,7 @@ private struct IOSMirrorView: View {
                 .toggleStyle(.switch).controlSize(.small)
                 .accessibilityLabel("允许鼠标控制")
                 .disabled(model.frameSize == nil || model.controlBusy)
-                .help(model.useHID ? "免签 HID：横竖屏实时拖动、长按、滚动和捏合；额外建立本地开发者音视频流，不保存或播放该流。" : "WDA：松开后回放拖动或长按；滚轮滑动，触控板捏合或 ⌘ + 滚轮缩放")
+                .help(model.coreVideo ? "在当前 CoreDevice 投屏会话上启用键鼠操作。" : model.useHID ? "免签 HID：横竖屏实时拖动、长按、滚动和捏合；额外建立本地开发者音视频流，不保存或播放该流。" : "WDA：松开后回放拖动或长按；滚轮滑动，触控板捏合或 ⌘ + 滚轮缩放")
             if model.controlBusy || model.sendingGesture { ProgressView().controlSize(.small) }
         }
     }
