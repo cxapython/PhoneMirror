@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="382" viewBox="0 0 1280 382" role="img">
+<title>iPhone 可用 USB 直连或 AirPlay；Android 可用 USB 调试或无线 ADB。接收端仅支持 macOS。</title>
+<defs><clipPath id="bounds"><rect width="1280" height="382" rx="28"/></clipPath>
+
+
+    <linearGradient id="base" x1="0.12" y1="0" x2="0.92" y2="1">
+      <stop stop-color="#263FD9"/>
+      <stop offset=".46" stop-color="#182B8F"/>
+      <stop offset="1" stop-color="#101743"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#BBCBFF" stop-opacity=".48"/>
+      <stop offset=".55" stop-color="#7998FF" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#6383F7" stop-opacity=".08"/>
+    </linearGradient>
+    <radialGradient id="halo" cx=".72" cy=".34" r=".52">
+      <stop stop-color="#2081FD" stop-opacity=".46"/>
+      <stop offset="1" stop-color="#2081FD" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="phone" x1=".1" y1="0" x2=".8" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#B6D1FF"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="0" y1=".82" x2="1" y2=".1">
+      <stop stop-color="#49EED6"/>
+      <stop offset="1" stop-color="#A6FFEA"/>
+    </linearGradient>
+  <g id="icon">
+  <rect x="94" y="106" width="836" height="836" rx="194" fill="#080E2E" opacity=".17"/>
+  <rect x="96" y="96" width="832" height="832" rx="192" fill="url(#base)"/>
+  <rect x="96" y="96" width="832" height="832" rx="192" fill="url(#halo)"/>
+  <rect x="100" y="100" width="824" height="824" rx="188" fill="none" stroke="url(#rim)" stroke-width="8"/>
+  <rect x="307" y="267" width="253" height="486" rx="65" fill="#10194D" opacity=".37" transform="translate(0 13)"/>
+  <rect x="307" y="267" width="253" height="486" rx="65" fill="#151E61" stroke="url(#phone)" stroke-width="43"/>
+  <path d="M405 328h57M403 686h61" fill="none" stroke="url(#phone)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M603 432c48 6 84 38 91 77m-79-155c83 8 151 70 164 148" fill="none" stroke="url(#signal)" stroke-width="38" stroke-linecap="round"/>
+  <circle cx="620" cy="516" r="22" fill="#74FAE1"/>
+</g>
+<linearGradient id="night" x1="0.08" y1="0.25" x2="1" y2="0.85"><stop offset="0" stop-color="#0A1431"/><stop offset="0.53" stop-color="#152662"/><stop offset="1" stop-color="#16579D"/></linearGradient>
+<linearGradient id="blue" x2="0" y2="1"><stop offset="0" stop-color="#1C37C9"/><stop offset="1" stop-color="#71B0FF"/></linearGradient>
+<linearGradient id="green" x2="0" y2="1"><stop offset="0" stop-color="#006673"/><stop offset="1" stop-color="#2FDEC4"/></linearGradient>
+</defs>
+<g clip-path="url(#bounds)" font-family="Avenir Next, Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="1280" height="382" rx="0" fill="#F1F5FE" />
+<g transform="translate(0 107)">
+<rect x="55" y="-62" width="67" height="124" rx="15" fill="#101D3C" />
+<rect x="60" y="-57" width="57" height="114" rx="11" fill="url(#blue)" />
+<path d="M60 4 Q87 34 117 -4V43Q117 57 106 57H71Q60 57 60 43Z" fill="#FFFFFF" opacity=".25"/><rect x="76" y="-53" width="26" height="7" rx="4" fill="#101D3C" />
+<rect x="75" y="48" width="27" height="3" rx="2" fill="#FFF" />
+<text x="151" y="10" font-size="36" font-weight="700" text-anchor="start" fill="#11224C" >iPhone</text>
+<g fill="none" stroke="#2D5BEC" stroke-width="3.5"><path d="M334 0h63q14 0 14 -14v-6q0 -14 14 -14H795q14 0 14 14v6q0 14 14 14h70"/><path d="M397 0q14 0 14 14v6q0 14 14 14H795q14 0 14 -14v-6q0 -14 14 -14" stroke-dasharray="7 7"/></g>
+<circle cx="334" r="6" fill="#2D5BEC"/><path d="M874 -11L894 0L874 11Z" fill="#2D5BEC"/><rect x="496" y="-60" width="226" height="52" rx="24" fill="#FFFFFF" stroke="#2D5BEC" stroke-opacity=".32" stroke-width="2"/>
+<text x="609" y="-25" font-size="26" font-weight="600" text-anchor="middle" fill="#2D5BEC" >USB 直连</text>
+<rect x="496" y="8" width="226" height="52" rx="24" fill="#FFFFFF" stroke="#2D5BEC" stroke-opacity=".32" stroke-width="2"/>
+<text x="609" y="43" font-size="26" font-weight="600" text-anchor="middle" fill="#2D5BEC" >AirPlay</text>
+</g>
+<g transform="translate(0 274)">
+<rect x="55" y="-62" width="67" height="124" rx="15" fill="#101D3C" />
+<rect x="60" y="-57" width="57" height="114" rx="11" fill="url(#green)" />
+<path d="M60 4 Q87 34 117 -4V43Q117 57 106 57H71Q60 57 60 43Z" fill="#FFFFFF" opacity=".25"/><circle cx="89" cy="-49" r="3" fill="#101D3C" />
+<rect x="75" y="48" width="27" height="3" rx="2" fill="#FFF" />
+<text x="151" y="10" font-size="36" font-weight="700" text-anchor="start" fill="#11224C" >Android</text>
+<g fill="none" stroke="#057D71" stroke-width="3.5"><path d="M334 0h63q14 0 14 -14v-6q0 -14 14 -14H795q14 0 14 14v6q0 14 14 14h70"/><path d="M397 0q14 0 14 14v6q0 14 14 14H795q14 0 14 -14v-6q0 -14 14 -14" stroke-dasharray="7 7"/></g>
+<circle cx="334" r="6" fill="#057D71"/><path d="M874 -11L894 0L874 11Z" fill="#057D71"/><rect x="496" y="-60" width="226" height="52" rx="24" fill="#FFFFFF" stroke="#057D71" stroke-opacity=".32" stroke-width="2"/>
+<text x="609" y="-25" font-size="26" font-weight="600" text-anchor="middle" fill="#057D71" >USB 调试</text>
+<rect x="496" y="8" width="226" height="52" rx="24" fill="#FFFFFF" stroke="#057D71" stroke-opacity=".32" stroke-width="2"/>
+<text x="609" y="43" font-size="26" font-weight="600" text-anchor="middle" fill="#057D71" >无线 ADB</text>
+</g>
+<rect x="916" y="46" width="310" height="290" rx="30" fill="url(#night)" />
+<use xlink:href="#icon" transform="translate(1005 63) scale(.129)"/><text x="1071" y="233" font-size="36" font-weight="700" text-anchor="middle" fill="#FFFFFF" >PhoneMirror</text>
+<text x="1071" y="285" font-size="25" font-weight="600" text-anchor="middle" fill="#90F0ED" >仅限 macOS</text>
+</g>
+</svg>
