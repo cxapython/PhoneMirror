@@ -5,3 +5,5 @@ Helpers/PhoneHID/target/
 /dist/*
 !/dist/PhoneMirror-0.5.9-macos-universal.dmg
 !/dist/PhoneMirror-0.5.9-macos-universal.dmg.sha256
+!/dist/PhoneMirror-0.5.10-macos-universal.dmg
+!/dist/PhoneMirror-0.5.10-macos-universal.dmg.sha256

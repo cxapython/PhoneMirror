@@ -1,5 +1,6 @@
 //! Private one-device child of the mirror window. No host listener or installation.
 mod ddi;
+mod streams;
 use idevice::{
     IdeviceService, ReadWrite, RsdService,
     core_device::{
@@ -20,24 +21,17 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Hid = UniversalHidServiceClient<Box<dyn ReadWrite>>;
 struct Session {
-    _display: DisplayServiceClient<Box<dyn ReadWrite>>,
+    id: Uuid,
     audio: UdpSocketHandle,
     video: UdpSocketHandle,
     hid: Hid,
 }
 
-// Never call stop_media_stream: that request stops ALL clients, not just our own.
-fn occupied(value: &plist::Value) -> bool {
-    match value {
-        plist::Value::Dictionary(d) => d.iter().any(|(k, v)| k == "streamConfig" || occupied(v)),
-        plist::Value::Array(a) => a.iter().any(occupied),
-        _ => false,
-    }
-}
-
 async fn open(
     serial: &str,
     mode: &str,
+    confirmed: Option<&str>,
+    owned: &mut Option<streams::OwnedStream>,
     folder: Option<(&std::path::Path, &str)>,
 ) -> Result<Option<Session>> {
     let mut mux = UsbmuxdConnection::default().await?;
@@ -74,9 +68,7 @@ async fn open(
     if mode == "--check" {
         return Ok(None);
     }
-    if occupied(&display.get_media_stream_server_status().await?) {
-        return Err("BUSY".into());
-    }
+    streams::ensure_idle(&mut display, confirmed).await?;
     let audio = io.bind_udp(0).await?;
     let video = io.bind_udp(0).await?;
     let host = io.host_ip().to_string();
@@ -95,6 +87,7 @@ async fn open(
     let call = || Uuid::new_v4().to_string().to_uppercase();
     let sound = build_screen_audio_offer(&call(), &profile)?;
     let picture = build_screen_video_offer(&call(), &profile, Uuid::new_v4().as_u128() as u32)?;
+    let display = &mut owned.insert(streams::OwnedStream { display, id }).display;
     // CoreDevice negotiates audio first. Neither payload is recorded or forwarded:
     // AVFoundation remains the single source for rendering, recording and playback.
     display
@@ -140,7 +133,7 @@ async fn open(
         return Err("NO_TOUCH".into());
     }
     Ok(Some(Session {
-        _display: display,
+        id,
         audio,
         video,
         hid,
@@ -186,8 +179,8 @@ fn decode(record: &[u8], active: &[TouchscreenContact]) -> Result<Vec<Touchscree
     Ok(contacts)
 }
 
-async fn control(mut session: Session) -> Result<()> {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+fn read_input() -> tokio::sync::mpsc::Receiver<[u8; 21]> {
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         while let Ok(record) = read_frame(&mut stdin) {
@@ -196,8 +189,15 @@ async fn control(mut session: Session) -> Result<()> {
             }
         }
     });
+    rx
+}
+
+async fn control(
+    mut session: Session,
+    mut rx: tokio::sync::mpsc::Receiver<[u8; 21]>,
+) -> Result<()> {
     let mut active = Vec::new();
-    println!("READY");
+    println!("READY {}", session.id);
     let result:Result<()> = async {
         let mut last = tokio::time::Instant::now();
         loop {
@@ -242,8 +242,17 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    let mut confirmed = None;
     let folder = match args.as_slice() {
         [_, mode, _] if matches!(mode.as_str(), "--check" | "--control" | "--ddi-info") => None,
+        [_, mode, _, fingerprint]
+            if mode == "--release-and-control"
+                && fingerprint.len() == 64
+                && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            confirmed = Some(fingerprint.as_str());
+            None
+        }
         [_, mode, _, path, expected]
             if mode == "--prepare-ddi"
                 && matches!(expected.as_str(), "LEGACY_17C529" | "EMPTY") =>
@@ -253,13 +262,25 @@ async fn main() -> std::process::ExitCode {
         _ => return 2.into(),
     };
     let deadline = if folder.is_some() { 100 } else { 18 };
-    let result = match timeout(
+    let mut owned = None;
+    let controlling = matches!(args[1].as_str(), "--control" | "--release-and-control");
+    let mut input = controlling.then(read_input);
+    let handshake = timeout(
         Duration::from_secs(deadline),
-        open(&args[2], &args[1], folder),
-    )
-    .await
-    {
-        Ok(Ok(Some(session))) => control(session).await,
+        open(&args[2], &args[1], confirmed, &mut owned, folder),
+    );
+    // Swift closes stdin on cancellation. No contact is valid before READY.
+    let opened = if let Some(rx) = &mut input {
+        tokio::select! {
+            biased;
+            _ = rx.recv() => Ok(Ok(None)),
+            result = handshake => result,
+        }
+    } else {
+        handshake.await
+    };
+    let result = match opened {
+        Ok(Ok(Some(session))) => control(session, input.expect("control input")).await,
         Ok(Ok(None)) => {
             if args[1] == "--check" {
                 println!("AVAILABLE");
@@ -271,17 +292,23 @@ async fn main() -> std::process::ExitCode {
         Ok(Err(e)) => Err(e),
         Err(_) => Err("TIMEOUT".into()),
     };
+    if let Some(stream) = owned {
+        stream.finish().await;
+    }
     if let Err(e) = result {
         let reason = e.to_string();
         println!(
             "{}",
             match reason.as_str() {
+                s if s.starts_with("BUSY ") => s,
                 s @ ("USB"
                 | "PAIR"
                 | "NO_SERVICES"
                 | "NO_DISPLAY"
                 | "NO_HID"
                 | "BUSY"
+                | "RELEASE_FAILED"
+                | "RELEASE_PENDING"
                 | "STREAM"
                 | "NO_TOUCH"
                 | "TIMEOUT"
@@ -351,13 +378,5 @@ mod tests {
         assert!(up.iter().all(|c| !c.touching));
         assert!(read_frame(&mut &game[..20]).is_err());
         assert!(decode(&[0xa0; 21], &[]).is_err());
-    }
-
-    #[test]
-    fn respect_existing_stream() {
-        let mut d = plist::Dictionary::new();
-        d.insert("streamConfig".into(), true.into());
-        assert!(occupied(&plist::Value::Array(vec![d.into()])));
-        assert!(!occupied(&plist::Dictionary::new().into()));
     }
 }

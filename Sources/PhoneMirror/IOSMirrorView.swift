@@ -55,8 +55,10 @@ private final class IOSMirrorModel: ObservableObject {
     private var attempt: Task<Void, Never>?
     private var revision = 0
     private var pendingRelease: Task<Void, Never>?
-    @Published var useHID = false { didSet { controlError = nil; repairOption = nil } }
+    @Published var useHID = false { didSet { controlError = nil; repairOption = nil; streamConflict = nil } }
     @Published private(set) var repairOption: IOSDeveloperImage?
+    @Published private(set) var streamConflict: IOSHIDStreamConflict?
+    @Published private(set) var releasingStream = false
     @Published private(set) var repairing = false
     let game = IOSGameMode()
     @Published var portOnRight = true {
@@ -180,8 +182,11 @@ private final class IOSMirrorModel: ObservableObject {
         }
     }
 
-    func setControl(_ enabled: Bool, for device: Device, scanner: DeviceScanner, repair: IOSDeveloperImage? = nil) {
+    func setControl(_ enabled: Bool, for device: Device, scanner: DeviceScanner, repair: IOSDeveloperImage? = nil,
+                    releasing: IOSHIDStreamConflict? = nil) {
         guard repair == nil || (useHID && repairOption == repair) else { return }
+        guard releasing == nil || (enabled && useHID && streamConflict == releasing) else { return }
+        streamConflict = nil
         repairOption = nil
         controlError = nil
         if !enabled { stopControl(); return }
@@ -190,10 +195,11 @@ private final class IOSMirrorModel: ObservableObject {
         if useHID {
             controlBusy = true
             repairing = repair != nil
+            releasingStream = releasing != nil
             connecting = Task { [weak self] in
                 let controller = IOSHIDControl()
                 do {
-                    try await controller.connect(device: device, repair: repair) { [weak self] in
+                    try await controller.connect(device: device, repair: repair, releasing: releasing) { [weak self] in
                         guard let self, self.controlRevision == expected else { return }
                         self.controlError = "免签控制已断开，USB 画面保持只读。"
                         self.stopControl()
@@ -207,9 +213,11 @@ private final class IOSMirrorModel: ObservableObject {
                     if let self, self.controlRevision == expected {
                         self.controlError = error.localizedDescription
                         self.repairOption = error as? IOSDeveloperImage
+                        self.streamConflict = error as? IOSHIDStreamConflict
                     }
                 }
                 self?.repairing = false
+                self?.releasingStream = false
                 self?.connecting = nil
                 self?.controlBusy = false
             }
@@ -300,6 +308,7 @@ private final class IOSMirrorModel: ObservableObject {
     private func stopControl() -> Task<Void, Never>? {
         game.exit()
         controlRevision += 1
+        streamConflict = nil
         repairOption = nil
         connecting?.cancel()
         managed = false
@@ -412,6 +421,7 @@ private struct IOSMirrorView: View {
     @ObservedObject var game: IOSGameMode
     @State private var settingsVisible = false
     @State private var confirmRepair = false
+    @State private var confirmRelease = false
     @State private var toolbarHidden = false
     @State private var hoveringToolbar = false
     @State private var revealToolbar = 0
@@ -514,6 +524,14 @@ private struct IOSMirrorView: View {
         } message: { option in
             Text(option.confirmation)
         }
+        .alert("释放 \(device.name) 的 CoreDevice 屏幕流？", isPresented: $confirmRelease, presenting: model.streamConflict) { conflict in
+            Button("取消", role: .cancel) {}
+            Button("释放占用并重新连接", role: .destructive) {
+                model.setControl(true, for: device, scanner: scanner, releasing: conflict)
+            }
+        } message: { conflict in
+            Text((conflict.errorDescription ?? "") + "\n\n将结束这台 iPhone 上的所有 CoreDevice 音视频流，其他应用的投屏也可能中断。随后会重新连接免签 HID。")
+        }
         .sheet(isPresented: $settingsVisible) {
             WDASettings(device: device, scanner: scanner, connected: model.controlEnabled, managed: model.managed) {
                 model.setControl(true, for: device, scanner: scanner)
@@ -533,7 +551,7 @@ private struct IOSMirrorView: View {
     private var fullScreenToolbar: some View {
         let activity = ToolbarActivity(
             reveal: revealToolbar,
-            held: hoveringToolbar || settingsVisible || confirmRepair || model.controlBusy || model.audioBusy,
+            held: hoveringToolbar || settingsVisible || confirmRepair || confirmRelease || model.streamConflict != nil || model.controlBusy || model.audioBusy,
             controlError: model.controlError, audioError: model.audioError
         )
         return VStack(alignment: .trailing, spacing: 6) {
@@ -621,7 +639,9 @@ private struct IOSMirrorView: View {
         if model.canCancel || model.controlError != nil || model.audioError != nil {
             VStack(alignment: .leading, spacing: 4) {
                 if model.canCancel {
-                    if model.repairing {
+                    if model.releasingStream {
+                        Text("正在核对并释放占用的屏幕流，随后重新连接免签 HID…")
+                    } else if model.repairing {
                         Text("正在校验并准备开发者镜像、连接控制服务，请保持手机解锁，勿拔线。")
                     } else if model.useHID {
                         Text("正在检查 CoreDevice 屏幕流和触摸服务，请保持手机解锁…")
@@ -630,6 +650,13 @@ private struct IOSMirrorView: View {
                     }
                 }
                 if let error = model.controlError { Text(error).textSelection(.enabled) }
+                if model.streamConflict != nil {
+                    HStack {
+                        Button("重新检测") { model.setControl(true, for: device, scanner: scanner) }
+                        Button("释放占用并重新连接") { confirmRelease = true }
+                            .accessibilityIdentifier("releaseHIDStreams")
+                    }.controlSize(.small).disabled(model.controlBusy || model.frameSize == nil)
+                }
                 if let error = model.audioError { Text(error) }
             }
             .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)

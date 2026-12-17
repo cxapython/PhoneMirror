@@ -22,6 +22,7 @@ public enum IOSHIDOrientation: Sendable {
 /// One child and one private local socket per selected USB iPhone. No WDA fallback or account access.
 @MainActor
 public final class IOSHIDControl {
+    private static let recentKey = "mirror.hid.recentSessionIDs"
     private let process = Process()
     private var writer: FileHandle?
     private var input: Task<Void, Never>?
@@ -55,7 +56,9 @@ public final class IOSHIDControl {
             let missing = status == "NO_SERVICES" ? "DisplayService 和 UniversalHID" : (status == "NO_HID" ? "UniversalHID" : "DisplayService")
             return .failed("当前设备开发服务缺少 \(missing)。请用支持该 iOS 版本的 Xcode 准备设备，或手动切换到 WDA。")
         case "NO_TOUCH": return .failed("CoreDevice 未提供主触摸屏，已保持只读。")
-        case "BUSY": return .failed("其他应用正在使用 CoreDevice 屏幕流，请先结束该会话。")
+        case "BUSY": return .failed("CoreDevice 屏幕流已占用，无法核实会话标识。请结束原投屏会话后重试。")
+        case "RELEASE_FAILED": return .failed("设备未能释放 CoreDevice 屏幕流。请在原应用中结束投屏后重试。")
+        case "RELEASE_PENDING": return .failed("已请求释放，但设备仍报告占用。请稍后重新开启鼠标控制。")
         case "STREAM", "TIMEOUT": return .failed("CoreDevice 屏幕流未就绪。请保持手机解锁，检查是否正在通话或被其他应用占用。")
         default: return .failed("CoreDevice 连接中断，请检查设备和开发者模式。")
         }
@@ -80,7 +83,8 @@ public final class IOSHIDControl {
         throw option
     }
 
-    public func connect(device: Device, repair: IOSDeveloperImage? = nil, onExit: @escaping @MainActor () -> Void) async throws {
+    public func connect(device: Device, repair: IOSDeveloperImage? = nil,
+                        releasing: IOSHIDStreamConflict? = nil, onExit: @escaping @MainActor () -> Void) async throws {
         guard device.platform == .ios, device.connection == .connected, !device.serial.isEmpty else { throw Self.failure("USB") }
         if let version = device.systemVersion?.split(separator: ".").first, let major = Int(version), major < 27 {
             throw CommandError.failed("此实验模式需要 iOS 27 或更高版本的开发服务，请选择 WDA。")
@@ -92,10 +96,10 @@ public final class IOSHIDControl {
         }
         try await withTaskCancellationHandler { try await prepare.value } onCancel: { prepare.cancel() }
         try Task.checkCancellation()
-        try await start(helper: helper, serial: device.serial, onExit: onExit)
+        try await start(helper: helper, serial: device.serial, releasing: releasing, onExit: onExit)
     }
 
-    func start(helper: URL, serial: String, onExit: @escaping @MainActor () -> Void) async throws {
+    func start(helper: URL, serial: String, releasing: IOSHIDStreamConflict? = nil, onExit: @escaping @MainActor () -> Void) async throws {
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw Self.failure("USB") }
         let output = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
@@ -105,7 +109,12 @@ public final class IOSHIDControl {
               fcntl(pair[0], F_SETFD, FD_CLOEXEC) == 0 else { throw Self.failure("DISCONNECTED") }
         let status = Pipe()
         process.executableURL = helper
-        process.arguments = ["--control", serial]
+        if let releasing {
+            guard releasing.serial == serial else { throw Self.failure("BUSY") }
+            process.arguments = ["--release-and-control", serial, releasing.fingerprint]
+        } else {
+            process.arguments = ["--control", serial]
+        }
         process.standardInput = reader
         process.standardOutput = status
         process.standardError = FileHandle.nullDevice
@@ -119,11 +128,24 @@ public final class IOSHIDControl {
                 let bytes = status.fileHandleForReading.availableData
                 return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             }.value
-        } onCancel: { [process] in if process.isRunning { process.terminate() } }
-        guard !Task.isCancelled, response == "READY", process.isRunning else {
+        } onCancel: {
+            // EOF lets the helper unwind even a partially negotiated stream.
+            shutdown(output.fileDescriptor, SHUT_WR)
+        }
+        let readyID = response.hasPrefix("READY ") ? UUID(uuidString: String(response.dropFirst(6))) : nil
+        let recent = UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
+        guard !Task.isCancelled, response == "READY" || readyID != nil, process.isRunning else {
+            try? output.close()
             await disconnect()
             try Task.checkCancellation()
+            if let conflict = IOSHIDStreamConflict(response, serial: serial, recent: recent, changed: releasing != nil) {
+                throw conflict
+            }
             throw Self.failure(response)
+        }
+        if let readyID {
+            // Only remember random client IDs, not device identifiers or stream configuration.
+            UserDefaults.standard.set([readyID.uuidString] + recent.prefix(15), forKey: Self.recentKey)
         }
         writer = output
     }
@@ -236,7 +258,8 @@ public final class IOSHIDControl {
         try? writer?.close()
         writer = nil
         await Task.detached { [process] in
-            for _ in 0..<25 where process.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+            // Allow the helper to release contacts and verify stream ownership before stopping.
+            for _ in 0..<100 where process.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
             if process.isRunning { process.terminate() }
             process.waitUntilExit()
         }.value

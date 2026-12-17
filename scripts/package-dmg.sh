@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 if [[ $# != 0 ]]; then echo '用法：scripts/package-dmg.sh' >&2; exit 2; fi
-version="0.5.9"
+version="0.5.10"
 product="PhoneMirror"
 bundle="com.cxapython.phonemirror"
 network_usage="用于检查本机 AirPlay 接收器、手动开启无线投屏或访问已连接的无线 ADB 设备。"
@@ -68,7 +68,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleVersion</key><string>42</string>
+    <key>CFBundleVersion</key><string>43</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSCameraUsageDescription</key><string>macOS 通过视频采集权限读取你选择的 USB iPhone 屏幕，不使用 Mac 摄像头。</string>

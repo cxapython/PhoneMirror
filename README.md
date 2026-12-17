@@ -2,7 +2,7 @@
 
 在 Mac 上查看和操作 iPhone、Android 手机。通过 USB 连接，双击设备打开独立投屏窗口。设备发现、画面解码、录制和文字识别都在本机完成，无需部署后台服务或注册账号。
 
-**[下载 PhoneMirror 0.5.9 · macOS 通用版](https://github.com/cxapython/PhoneMirror/raw/refs/heads/main/dist/PhoneMirror-0.5.9-macos-universal.dmg)** · [SHA-256 校验文件](dist/PhoneMirror-0.5.9-macos-universal.dmg.sha256)
+**[下载 PhoneMirror 0.5.10 · macOS 通用版](https://github.com/cxapython/PhoneMirror/raw/refs/heads/main/dist/PhoneMirror-0.5.10-macos-universal.dmg)** · [SHA-256 校验文件](dist/PhoneMirror-0.5.10-macos-universal.dmg.sha256)
 
 | 系统 | 处理器 | 安装包 |
 | --- | --- | --- |
@@ -34,6 +34,14 @@ USB iPhone 投屏需要 macOS 的相机权限；播放手机声音时还需要�
 | --- | --- |
 | 免签 HID（实验） | 需要 USB 信任、开发者模式，以及兼容的 iOS 27 开发者服务。使用内置 `phone-hid`，无需安装 WDA。支持竖屏和两个横屏方向。 |
 | WebDriverAgent（WDA） | 需要 `iproxy`。可连接已运行的 WDA；也可在「WDA 设置」选择本机 Xcode 和开发团队，让 Xcode 签名、安装并启动 WDA。 |
+
+### 提示「CoreDevice 屏幕流已占用」怎么办？
+
+打开免签 HID 时，PhoneMirror 会检查这台 iPhone 上的 CoreDevice 会话，并显示音视频流数量和检测时的最长运行时长。如果会话标识与本机近期成功连接的记录匹配，会提示可能存在未释放的旧连接。时长本身不能证明会话已失效。
+
+- 已在原应用结束投屏：点「重新检测」。如果已空闲，会直接连接，不会强制结束任何会话。
+- 确认不再需要现有会话：点「释放占用并重新连接」，在弹窗中确认。此操作会结束这台 iPhone 的**所有 CoreDevice 音视频流**，可能中断其他应用的投屏。会话发生变化时需要重新确认；无法识别会话时不提供强制释放。
+- 关闭控制、关闭窗口或退出时，助手会尝试释放自己建立的流。若检测到其他客户端，不会自动停止全部流。
 
 ### 横屏游戏模式
 
@@ -79,7 +87,7 @@ swift run PhoneMirror
 swift test
 cargo test --locked --manifest-path Helpers/PhoneHID/Cargo.toml --target-dir .build/coredevice
 ./scripts/package-dmg.sh
-(cd dist && shasum -a 256 -c PhoneMirror-0.5.9-macos-universal.dmg.sha256)
+(cd dist && shasum -a 256 -c PhoneMirror-0.5.10-macos-universal.dmg.sha256)
 ```
 
 默认跳过需要真机和下载开发者镜像的集成测试。打包脚本分别编译两个架构，用 `lipo` 合并主程序和 HID 助手，检查架构、签名及镜像完整性，输出到 `dist/`。
