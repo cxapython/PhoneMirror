@@ -1,0 +1,453 @@
+import CoreMedia
+import CryptoKit
+import Darwin
+import Foundation
+
+public enum AndroidMirrorAudioState: Equatable, Sendable {
+    case off, starting, playing, stopping, unavailable(String)
+}
+
+public enum AndroidMirrorEvent {
+    case frame(CMSampleBuffer, AndroidMirrorSize, keyFrame: Bool)
+    case inputUnavailable
+    case audio(AndroidMirrorAudioState)
+    case ended(String)
+}
+
+public enum MirrorVideoCodec: String, CaseIterable, Sendable {
+    case h264, h265
+    public var label: String { self == .h264 ? "H.264" : "H.265" }
+}
+
+public enum MirrorQuality: String, CaseIterable, Sendable {
+    case economy = "省流", balanced = "均衡", high = "高清", smooth = "高帧率", ultra = "120 FPS"
+
+    var options: [String] { options(codec: .h264) }
+
+    func options(codec: MirrorVideoCodec) -> [String] {
+        let settings: (Int, Int, Int)
+        switch self {
+        case .economy: settings = (800, 20, 1_500_000)
+        case .balanced: settings = (1280, 24, 4_000_000)
+        case .high: settings = (1920, 30, 8_000_000)
+        case .smooth: settings = (1280, 60, 8_000_000)
+        case .ultra: settings = (1280, 120, 16_000_000)
+        }
+        return ["video_codec=\(codec.rawValue)", "max_size=\(settings.0)", "max_fps=\(settings.1)", "video_bit_rate=\(settings.2)"]
+    }
+}
+
+extension DeviceScanner {
+    @MainActor public func startAndroidMirror(of device: Device, server: URL? = nil, quality: MirrorQuality = .balanced,
+        codec: MirrorVideoCodec = .h264,
+        onEvent: @escaping @MainActor (AndroidMirrorEvent) -> Void) throws -> AndroidMirrorSession {
+        guard device.platform == .android, device.connection == .connected else {
+            throw CommandError.failed("请选择已连接并授权的 Android 设备")
+        }
+        let adb = try tool("adb", override: overrides.adb)
+        let file = server ?? AndroidMirrorSession.locateServer()
+        guard let file else { throw MirrorError.unavailable }
+        let session = AndroidMirrorSession(adb: adb, serial: device.adbSerial, deviceID: device.id, quality: quality, codec: codec, server: file, onEvent: onEvent)
+        try session.start()
+        return session
+    }
+}
+
+/// One mirror per device; a stopped session never reconnects or replays input.
+public final class AndroidMirrorSession: @unchecked Sendable {
+    private static let version = "5.0.1"
+    static let serverName = "scrcpy-server-v\(version)"
+    private static let checksum = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
+    fileprivate static func locateServer() -> URL? {
+        if let bundled = Bundle.main.url(forResource: serverName, withExtension: "jar") { return bundled }
+        #if DEBUG
+        let project = (0..<3).reduce(URL(fileURLWithPath: #filePath)) { path, _ in path.deletingLastPathComponent() }
+        let local = project.appendingPathComponent("vendor/scrcpy/\(serverName).jar")
+        if FileManager.default.isReadableFile(atPath: local.path) { return local }
+        #endif
+        return nil
+    }
+
+    private let videoQueue = DispatchQueue(label: "com.cxapython.phonemirror.android-mirror", qos: .userInitiated)
+    private let audioQueue = DispatchQueue(label: "com.cxapython.phonemirror.android-mirror.audio", qos: .userInitiated)
+    @MainActor private static var active: [UUID: AndroidMirrorSession] = [:]
+    private let id = UUID()
+    private let inputQueue = DispatchQueue(label: "com.cxapython.phonemirror.android-mirror.input", qos: .userInitiated)
+    private let adb: String
+    private let serial: String
+    private let deviceID: Device.ID
+    private var selector: [String] { ["-s", serial] }
+    private let quality: MirrorQuality
+    private let codec: MirrorVideoCodec
+    private let server: URL
+    private let onEvent: @MainActor (AndroidMirrorEvent) -> Void
+    private let lock = NSLock()
+    private var stopped = false
+    private var acceptingInput = false
+    private var control: MirrorSocket?
+    @MainActor private var audioRun: MirrorAudioRun?
+    private var currentSize: AndroidMirrorSize?
+    private var sendingInput = false
+    private var inputEpoch = 0
+
+    fileprivate init(adb: String, serial: String, deviceID: Device.ID, quality: MirrorQuality, codec: MirrorVideoCodec, server: URL,
+                     onEvent: @escaping @MainActor (AndroidMirrorEvent) -> Void) {
+        self.adb = adb
+        self.serial = serial
+        self.deviceID = deviceID
+        self.quality = quality
+        self.codec = codec
+        self.server = server
+        self.onEvent = onEvent
+    }
+
+    @MainActor fileprivate func start() throws {
+        guard !Self.active.values.contains(where: {
+            !$0.isStopped && (deviceID == $0.deviceID || serial == $0.serial)
+        }) else { throw MirrorError.busy }
+        Self.active[id] = self
+        videoQueue.async { [self] in
+            do { try stream() }
+            catch {
+                if !isStopped { emit(.ended(error.localizedDescription)) }
+            }
+            stop()
+            audioQueue.async { DispatchQueue.main.async { Self.active[self.id] = nil } }
+        }
+    }
+
+    /// Let the normal AppKit quit path wait for ADB forwarding and the staged file to be removed.
+    @MainActor public static func finishBeforeQuit(_ reply: @escaping @MainActor () -> Void) -> Bool {
+        guard !active.isEmpty else { return false }
+        let group = DispatchGroup()
+        for session in active.values {
+            session.stop()
+            group.enter()
+            session.videoQueue.async { session.audioQueue.async { group.leave() } }
+        }
+        group.notify(queue: .main) { reply() }
+        return true
+    }
+
+    public func stop() {
+        lock.withLock {
+            stopped = true
+            acceptingInput = false
+            inputEpoch += 1
+            control = nil
+            currentSize = nil
+        }
+    }
+
+    @MainActor public func setAudioPlayback(_ enabled: Bool) {
+        guard !isStopped else { return }
+        guard enabled else {
+            if let audioRun {
+                audioRun.cancel()
+                onEvent(.audio(.stopping))
+            }
+            return
+        }
+        guard audioRun == nil else { return }
+        let request = MirrorAudioRun()
+        audioRun = request
+        audioQueue.async { [self] in
+            let state: AndroidMirrorAudioState
+            do {
+                try streamAudio(request)
+                state = .off
+            } catch let error as MirrorAudioError {
+                state = .unavailable(error.localizedDescription)
+            } catch {
+                state = .unavailable("Android 声音未连接或已断开，画面仍可使用。")
+            }
+            DispatchQueue.main.async {
+                guard self.audioRun === request else { return }
+                self.audioRun = nil
+                if !self.isStopped { self.onEvent(.audio(request.isCancelled ? .off : state)) }
+            }
+        }
+        onEvent(.audio(.starting))
+    }
+
+    public func setManualInput(_ enabled: Bool) {
+        lock.withLock {
+            acceptingInput = enabled && !stopped
+            inputEpoch += 1
+        }
+    }
+
+    public func sendKey(_ key: AndroidMirrorKey) {
+        submit(expectedSize: nil) { socket, _, _ in try socket.write(MirrorInput.key(key)) }
+    }
+
+    public func paste(_ text: String) -> Bool {
+        guard let packet = MirrorInput.paste(text) else { return false }
+        return submit(expectedSize: nil) { socket, _, _ in try socket.write(packet) }
+    }
+
+    /// Hold a single writer slot from mouse-down through release. Slow sockets never queue stale moves.
+    public func beginPointer(at point: CGPoint, displayedSize: AndroidMirrorSize) -> MirrorPointer? {
+        guard displayedSize.pixel(point) != nil else { return nil }
+        let pointer = MirrorPointer(start: point)
+        let accepted = submit(expectedSize: displayedSize) { socket, size, active in
+            try pointer.stream(size: size, active: active, write: socket.write)
+        }
+        return accepted ? pointer : nil
+    }
+
+    public func send(_ gesture: MirrorGesture, displayedSize: AndroidMirrorSize) {
+        submit(expectedSize: displayedSize) { socket, size, active in
+            try gesture.play(size: size, active: active, write: socket.write)
+        }
+    }
+
+    @discardableResult
+    private func submit(expectedSize: AndroidMirrorSize?,
+                        _ send: @escaping @Sendable (MirrorSocket, AndroidMirrorSize, () -> Bool) throws -> Void) -> Bool {
+        let task = lock.withLock { () -> (MirrorSocket, AndroidMirrorSize, Int)? in
+            guard !stopped, acceptingInput, !sendingInput, let control, let currentSize,
+                  (expectedSize == nil || expectedSize == currentSize) else { return nil }
+            sendingInput = true
+            return (control, currentSize, inputEpoch)
+        }
+        guard let (socket, size, epoch) = task else { return false }
+        inputQueue.async { [self] in
+            defer { lock.withLock { sendingInput = false } }
+            let active = { self.lock.withLock { !self.stopped && self.acceptingInput && self.inputEpoch == epoch && self.currentSize == size } }
+            guard active() else { return }
+            do { try send(socket, size, active) }
+            catch {
+                socket.shutdown()
+                lock.withLock { control = nil; acceptingInput = false; inputEpoch += 1 }
+                emit(.inputUnavailable)
+            }
+        }
+        return true
+    }
+
+    private var isStopped: Bool { lock.withLock { stopped } }
+
+    private func requireActive() throws {
+        if isStopped { throw CancellationError() }
+    }
+
+    private func emit(_ event: AndroidMirrorEvent) {
+        DispatchQueue.main.sync { [self] in
+            if !isStopped { onEvent(event) }
+        }
+    }
+
+    private func adbCommand(_ arguments: [String], timeout: TimeInterval) throws -> CommandOutput {
+        try Command.run(adb, selector + arguments, timeout: timeout).requireSuccess()
+    }
+
+    private func withServer(video: Bool, control: Bool, requireActive: () throws -> Void,
+                            run: (MirrorSocket, UInt16, TimeInterval) throws -> Void) throws {
+        try requireActive()
+        let source = try FileHandle(forReadingFrom: server)
+        defer { try? source.close() }
+        guard let jar = try source.read(upToCount: 1_048_577), !jar.isEmpty, jar.count <= 1_048_576,
+              SHA256.hash(data: jar).map({ String(format: "%02x", $0) }).joined() == Self.checksum else { throw MirrorError.checksum }
+        let scid = String(format: "%08x", UInt32.random(in: 1...0x7fff_ffff))
+        let remote = "/data/local/tmp/phone-scrcpy-\(scid).jar"
+        defer { _ = try? adbCommand(["shell", "rm", "-f", remote], timeout: 1.5) }
+        _ = try adbCommand(["push", server.path, remote], timeout: 8)
+        try requireActive()
+        let assigned = try adbCommand(["forward", "tcp:0", "localabstract:scrcpy_\(scid)"], timeout: 4)
+        guard let port = UInt16(assigned.text.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else {
+            throw MirrorError.connection
+        }
+        defer { _ = try? adbCommand(["forward", "--remove", "tcp:\(port)"], timeout: 1.5) }
+        try requireActive()
+
+        let finished = DispatchSemaphore(value: 0)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: adb)
+        let streamOptions = video
+            ? quality.options(codec: codec)
+            : ["audio_codec=raw", "audio_source=output"]
+        process.arguments = selector + ["shell", "CLASSPATH=\(remote)", "app_process", "/", "com.genymobile.scrcpy.Server",
+            Self.version, "scid=\(scid)", "tunnel_forward=true", "video=\(video)", "audio=\(!video)", "control=\(control)",
+            "send_device_meta=false", "send_dummy_byte=true", "send_stream_meta=true", "send_frame_meta=true",
+            "clipboard_autosync=false", "power_on=false", "cleanup=false", "log_level=warn"] + streamOptions
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in finished.signal() }
+        try process.run()
+        defer {
+            if process.isRunning {
+                process.terminate()
+                if finished.wait(timeout: .now() + 0.6) == .timedOut, process.isRunning {
+                    _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                    _ = finished.wait(timeout: .now() + 0.6)
+                }
+            }
+        }
+
+        let deadline = MirrorSocket.now + 10
+        var firstConnection: MirrorSocket?
+        while MirrorSocket.now < deadline, process.isRunning {
+            try requireActive()
+            do {
+                let socket = try MirrorSocket(port: port, deadline: min(deadline, MirrorSocket.now + 0.7))
+                if try socket.read(1, deadline: min(deadline, MirrorSocket.now + 0.7), active: requireActive) == Data([0]) {
+                    firstConnection = socket
+                    break
+                }
+            } catch { try requireActive() }
+            Thread.sleep(forTimeInterval: 0.12)
+        }
+        guard let first = firstConnection else { throw MirrorError.connection }
+        defer { first.shutdown() }
+        try run(first, port, deadline)
+    }
+
+    private func stream() throws {
+        try withServer(video: true, control: true, requireActive: requireActive, run: streamVideo)
+    }
+
+    private func streamAudio(_ request: MirrorAudioRun) throws {
+        let active = {
+            try self.requireActive()
+            if request.isCancelled { throw CancellationError() }
+        }
+        // A short-lived audio-only server lets the UI stop capturing without restarting video or control.
+        try withServer(video: false, control: false, requireActive: active) { socket, _, deadline in
+            try MirrorAudioPCM.validateCodec(socket.read(4, deadline: deadline, active: active))
+            let player = try MirrorAudioPlayer()
+            defer { player.stop() }
+            var first = true
+            while true {
+                let timeout = first ? deadline : nil
+                let length = try MirrorAudioPCM.packetLength(socket.read(12, deadline: timeout, active: active))
+                try player.enqueue(socket.read(length, deadline: timeout, active: active))
+                if first {
+                    first = false
+                    DispatchQueue.main.async {
+                        if self.audioRun === request, !self.isStopped, !request.isCancelled {
+                            self.onEvent(.audio(.playing))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func streamVideo(_ video: MirrorSocket, port: UInt16, deadline: TimeInterval) throws {
+        let input = try MirrorSocket(port: port, deadline: min(deadline, MirrorSocket.now + 1.5))
+        defer {
+            input.shutdown()
+            lock.withLock { control = nil; currentSize = nil; inputEpoch += 1 }
+        }
+        try requireActive()
+        lock.withLock { if !stopped { control = input } }
+        guard try video.read(4, deadline: deadline, active: requireActive) == Data(codec.rawValue.utf8) else { throw MirrorError.protocolError }
+        var videoSize: AndroidMirrorSize?
+        var firstFrame = true
+        var parser = MirrorAnnexB(codec: codec)
+        var decoder = MirrorPixelDecoder()
+        while true {
+            try requireActive()
+            let timeout = firstFrame ? deadline : nil
+            let packet = try MirrorPacket.parse(video.read(12, deadline: timeout, active: requireActive))
+            switch packet {
+            case .session(let size):
+                videoSize = size
+                parser = MirrorAnnexB(codec: codec)
+                decoder = MirrorPixelDecoder()
+                lock.withLock { currentSize = nil; inputEpoch += 1 }
+            case let .frame(length, pts, config, key):
+                guard let videoSize else { throw MirrorError.protocolError }
+                let data = try video.read(length, deadline: timeout, active: requireActive)
+                if let sample = try parser.sample(data, presentationTime: pts, config: config, key: key) {
+                    lock.withLock { if !stopped { currentSize = videoSize } }
+                    let flags = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
+                    let notSync = flags?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool ?? false
+                    guard let frame = try decoder.displayFrame(sample, keyFrame: !notSync) else { continue }
+                    emit(.frame(frame, videoSize, keyFrame: !notSync))
+                    firstFrame = false
+                }
+            }
+        }
+    }
+}
+
+private final class MirrorSocket: @unchecked Sendable {
+    static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private let fd: Int32
+
+    init(port: UInt16, deadline: TimeInterval) throws {
+        let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard fd >= 0 else { throw MirrorError.connection }
+        var ownsFD = true
+        defer { if ownsFD { Darwin.close(fd) } }
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw MirrorError.connection }
+        var enable: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enable, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw MirrorError.connection
+        }
+        _ = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        let size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        address.sin_len = UInt8(size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, size) }
+        }
+        if result != 0 {
+            guard errno == EINPROGRESS else { throw MirrorError.connection }
+            try Self.pollFor(fd, Int16(POLLOUT), deadline: deadline)
+            var error: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0, error == 0 else { throw MirrorError.connection }
+        }
+        self.fd = fd
+        ownsFD = false
+    }
+
+    deinit { Darwin.close(fd) }
+
+    func shutdown() { _ = Darwin.shutdown(fd, SHUT_RDWR) }
+
+    private static func pollFor(_ fd: Int32, _ events: Int16, deadline: TimeInterval?, active: () throws -> Void = {}) throws {
+        var descriptor = pollfd(fd: fd, events: events, revents: 0)
+        while true {
+            try active()
+            if let deadline, Self.now >= deadline { throw MirrorError.connection }
+            let result = poll(&descriptor, 1, 100)
+            if result > 0 { return }
+            if result < 0 && errno != EINTR { throw MirrorError.disconnected }
+        }
+    }
+
+    func read(_ count: Int, deadline: TimeInterval?, active: () throws -> Void) throws -> Data {
+        var data = Data(count: count)
+        try data.withUnsafeMutableBytes { raw in
+            var offset = 0
+            while offset < count {
+                try Self.pollFor(fd, Int16(POLLIN), deadline: deadline, active: active)
+                let n = recv(fd, raw.baseAddress!.advanced(by: offset), count - offset, 0)
+                if n > 0 { offset += n }
+                else if n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) { throw MirrorError.disconnected }
+            }
+        }
+        return data
+    }
+
+    func write(_ data: Data) throws {
+        let deadline = Self.now + 0.45
+        try data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                try Self.pollFor(fd, Int16(POLLOUT), deadline: deadline)
+                let n = send(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset, 0)
+                if n > 0 { offset += n }
+                else if n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) { throw MirrorError.disconnected }
+            }
+        }
+    }
+}

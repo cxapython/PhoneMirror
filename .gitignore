@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+Helpers/PhoneHID/target/
+.DS_Store
+/dist/*
+!/dist/PhoneMirror-0.5.9-macos-universal.dmg
+!/dist/PhoneMirror-0.5.9-macos-universal.dmg.sha256

@@ -1,0 +1,217 @@
+import AVFoundation
+import CoreMediaIO
+import Foundation
+
+public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    public enum Event {
+        /// The callback runs on the capture queue. Consume or drop the frame promptly.
+        case frame(CMSampleBuffer, width: Int, height: Int)
+        case ended(String)
+    }
+
+    private static let enableUSBScreenDevices: OSStatus = {
+        var value: UInt32 = 1
+        var address = CMIOObjectPropertyAddress(
+            mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyAllowScreenCaptureDevices),
+            mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+            mElement: CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
+        return CMIOObjectSetPropertyData(CMIOObjectID(kCMIOObjectSystemObject), &address, 0, nil,
+                                         UInt32(MemoryLayout.size(ofValue: value)), &value)
+    }()
+
+    private let queue = DispatchQueue(label: "com.cxapython.phonemirror.ios-mirror", qos: .userInitiated)
+    private let capture = AVCaptureSession()
+    private let serial: String
+    private let callback: @Sendable (Event) -> Void
+    private var discovery: AVCaptureDevice.DiscoverySession?
+    private var audioPreview: AVCaptureAudioPreviewOutput?
+    private var observers: [NSObjectProtocol] = []
+    private var stopped = false
+    private var receivedFrame = false
+
+    public static func start(device: Device, callback: @escaping @Sendable (Event) -> Void) throws -> IOSMirrorSession {
+        guard device.platform == .ios, device.connection == .connected else {
+            throw CommandError.failed("请选择已连接并信任这台 Mac 的 iPhone。")
+        }
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw CommandError.failed("请在 Mac「系统设置 → 隐私与安全性 → 相机」允许 PhoneMirror，然后重试。")
+        }
+        let session = IOSMirrorSession(serial: device.serial, callback: callback)
+        session.queue.async { session.discover(until: .now() + .seconds(8)) }
+        return session
+    }
+
+    private init(serial: String, callback: @escaping @Sendable (Event) -> Void) {
+        self.serial = serial
+        self.callback = callback
+    }
+
+    /// USB screen sources report the iPhone UDID as their unique ID. Never fall back to another source.
+    static func matches(_ uniqueID: String, serial: String) -> Bool {
+        !serial.isEmpty && uniqueID.caseInsensitiveCompare(serial) == .orderedSame
+    }
+
+    private static func usbDiscovery() -> AVCaptureDevice.DiscoverySession {
+        let types: [AVCaptureDevice.DeviceType]
+        if #available(macOS 14, *) { types = [.external] } else { types = [.externalUnknown] }
+        return AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .muxed, position: .unspecified)
+    }
+
+    // Manual USB discovery stays separate from the automatic device list.
+    public static func localSources() async throws -> [Device] {
+        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            _ = await AVCaptureDevice.requestAccess(for: .video)
+        }
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw CommandError.failed("请在系统设置的「隐私与安全性 → 相机」允许读取 iPhone 画面。")
+        }
+        guard enableUSBScreenDevices == noErr else { throw CommandError.failed("无法启用 USB 屏幕来源。") }
+        let discovery = usbDiscovery()
+        for attempt in 0...24 {
+            try Task.checkCancellation()
+            let sources = discovery.devices.compactMap { source -> Device? in
+                let id = source.uniqueID
+                guard source.isConnected, source.hasMediaType(.muxed), Self.isPhoneID(id) else { return nil }
+                return Device(platform: .ios, serial: id, name: source.localizedName, model: nil,
+                              systemVersion: nil, connection: .connected, hint: nil)
+            }
+            if !sources.isEmpty || attempt == 24 { return sources }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return []
+    }
+
+    static func isPhoneID(_ id: String) -> Bool {
+        id.wholeMatch(of: #/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{8}-[0-9a-fA-F]{16})$/#) != nil
+    }
+
+    private func discover(until deadline: DispatchTime) {
+        guard !stopped else { return }
+        let result = Self.enableUSBScreenDevices
+        guard result == noErr else {
+            finish("macOS 无法启用 USB 投屏来源（\(result)）。")
+            return
+        }
+        if discovery == nil {
+            discovery = Self.usbDiscovery()
+        }
+        if let device = discovery?.devices.first(where: { $0.isConnected && Self.matches($0.uniqueID, serial: serial) }) {
+            open(device)
+        } else if DispatchTime.now() < deadline {
+            queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in self?.discover(until: deadline) }
+        } else {
+            finish("macOS 未发现这台 iPhone 的 USB 投屏来源。请用数据线连接、解锁并确认信任；如果其他应用正在采集它，请先关闭。")
+        }
+    }
+
+    private func open(_ device: AVCaptureDevice) {
+        do {
+            let input = try AVCaptureDeviceInput(device: device)
+            let output = AVCaptureVideoDataOutput()
+            output.alwaysDiscardsLateVideoFrames = true
+            // Ask AVFoundation for decoded pixels, so a late frame can be dropped independently.
+            output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+            guard capture.canAddInput(input) else { throw CommandError.failed("无法连接该 iPhone 的视频来源。") }
+            capture.addInput(input)
+            guard capture.canAddOutput(output) else { throw CommandError.failed("无法从该 iPhone 读取视频画面。") }
+            capture.addOutput(output)
+            output.setSampleBufferDelegate(self, queue: queue)
+            let center = NotificationCenter.default
+            observers = [
+                center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: nil) { [weak self] notification in
+                    guard let self, let source = notification.object as? AVCaptureDevice,
+                          Self.matches(source.uniqueID, serial: self.serial) else { return }
+                    self.end("iPhone 已断开；重新连接并解锁后可重试。")
+                },
+                center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: capture, queue: nil) { [weak self] notification in
+                    let detail = (notification.userInfo?[AVCaptureSessionErrorKey] as? Error)?.localizedDescription
+                    self?.end(detail.map { "iPhone 投屏已停止：\($0)" } ?? "iPhone 投屏已停止。")
+                }
+            ]
+            capture.startRunning()
+            queue.asyncAfter(deadline: .now() + .seconds(8)) { [weak self] in
+                guard let self, !self.receivedFrame else { return }
+                self.finish("iPhone 没有返回画面。请解锁手机，关闭其他正在采集它的应用后重试。")
+            }
+        } catch {
+            finish(error.localizedDescription)
+        }
+    }
+
+    public func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard !stopped, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+        receivedFrame = true
+        sample.markForImmediateDisplay()
+        callback(.frame(sample, width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels)))
+    }
+
+    private func end(_ message: String) {
+        queue.async { self.finish(message) }
+    }
+
+    public func setAudioPlayback(_ enabled: Bool) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                continuation.resume(with: Result { try self.updateAudioPlayback(enabled) })
+            }
+        }
+    }
+
+    private func updateAudioPlayback(_ enabled: Bool) throws {
+        guard enabled else {
+            if let audioPreview {
+                audioPreview.volume = 0
+                capture.removeOutput(audioPreview)
+                self.audioPreview = nil
+            }
+            return
+        }
+        guard !stopped, capture.isRunning else { throw CommandError.failed("iPhone 投屏已停止。") }
+        guard audioPreview == nil else { return }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw CommandError.failed("请在 Mac「系统设置 → 隐私与安全性 → 麦克风」允许 PhoneMirror，然后重试。")
+        }
+
+        // Use the selected USB iPhone's audio on the Mac's default output. Never open another input.
+        let preview = AVCaptureAudioPreviewOutput()
+        preview.volume = 1
+        guard capture.canAddOutput(preview) else {
+            throw CommandError.failed("macOS 无法启用这台 iPhone 的 USB 声音，画面仍可使用。")
+        }
+        capture.addOutput(preview)
+        guard preview.connection(with: .audio) != nil else {
+            capture.removeOutput(preview)
+            throw CommandError.failed("这台 iPhone 没有提供可播放的 USB 音频，画面仍可使用。")
+        }
+        audioPreview = preview
+    }
+
+    public func stop() {
+        queue.async { self.finish(nil) }
+    }
+
+    public func stopAndWait() async {
+        await withCheckedContinuation { done in
+            queue.async {
+                self.finish(nil)
+                done.resume()
+            }
+        }
+    }
+
+    private func finish(_ message: String?) {
+        guard !stopped else { return }
+        stopped = true
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        for output in capture.outputs {
+            (output as? AVCaptureVideoDataOutput)?.setSampleBufferDelegate(nil, queue: nil)
+        }
+        if capture.isRunning { capture.stopRunning() }
+        for input in capture.inputs { capture.removeInput(input) }
+        for output in capture.outputs { capture.removeOutput(output) }
+        audioPreview = nil
+        discovery = nil
+        if let message { callback(.ended(message)) }
+    }
+}
