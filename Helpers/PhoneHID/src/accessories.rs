@@ -213,6 +213,7 @@ impl Input {
                 1 => 0x30,
                 2 => 0xb8,
                 3 => 0x40,
+                4 => 0xb1, // Consumer Pause, never Play/Pause (0xcd).
                 _ => return Err("BAD_INPUT".into()),
             }),
             0x36 => Self::Shortcut(0x04), // Command-A
@@ -292,7 +293,8 @@ mod tests {
         assert!(matches!(press(1), Ok(Input::Button(0x30))));
         assert!(matches!(press(2), Ok(Input::Button(0xb8))));
         assert!(matches!(press(3), Ok(Input::Button(0x40))));
-        assert!(press(0).is_err() && press(4).is_err());
+        assert!(matches!(press(4), Ok(Input::Button(0xb1))));
+        assert!(press(0).is_err() && press(5).is_err());
     }
 
     #[test]

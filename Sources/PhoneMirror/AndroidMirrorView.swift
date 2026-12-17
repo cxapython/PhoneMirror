@@ -33,9 +33,17 @@ final class AndroidMirrorModel: ObservableObject {
     let media = MirrorMedia()
     let clipboard = MirrorClipboard(limit: 4096)
     private var session: AndroidMirrorSession?
+    private let deviceID: Device.ID
+    private var wantsAudio = true
+    // Android routes all media on the phone, not per virtual display.
+    private static let playingWindows = NSHashTable<AndroidMirrorModel>.weakObjects()
+    private var peers: [AndroidMirrorModel] {
+        Self.playingWindows.allObjects.filter { $0 !== self && $0.deviceID == deviceID }
+    }
 
     init(device: Device, app: String?) {
         self.app = app
+        deviceID = device.id
         let version = device.systemVersion?.split(separator: ".").first.flatMap { Int($0) }
         canDuplicateAudio = version.map { $0 >= 13 } ?? true
         let data = UserDefaults.standard.data(forKey: "android.video." + device.id)
@@ -45,7 +53,7 @@ final class AndroidMirrorModel: ObservableObject {
     }
 
     func start(device: Device, scanner: DeviceScanner, quality: MirrorQuality? = nil, codec: MirrorVideoCodec? = nil, settings: AndroidVideoSettings? = nil, fallback: Bool = false) {
-        stop()
+        stop(ending: false)
         if let settings { profile = settings }
         if let quality { profile.quality = quality; profile.custom = false }
         if let codec { profile.codec = codec; profile.encoder = nil }
@@ -69,7 +77,12 @@ final class AndroidMirrorModel: ObservableObject {
                     guard renderer.isReadyForMoreMediaData else { return }
                     renderer.enqueue(sample)
                     self.media.display(sample)
+                    let firstFrame = self.size == nil
                     if self.size != size { self.size = size }
+                    if firstFrame {
+                        Self.playingWindows.add(self)
+                        if self.wantsAudio && self.peers.isEmpty { self.setAudio(true) }
+                    }
                 case .inputUnavailable:
                     self.inputAvailable = false
                     self.setInput(false)
@@ -120,13 +133,24 @@ final class AndroidMirrorModel: ObservableObject {
         error = message
     }
 
-    func stop() {
+    func stop(ending: Bool = true) {
+        let wasMirroring = size != nil
+        Self.playingWindows.remove(self)
+        let others = peers
         cancelReconnect()
         endTyping()
         displayOffRequested = false
         clipboard.disconnect()
         media.stop()
-        session?.stop()
+        if ending && wasMirroring && others.isEmpty {
+            session?.stopMutingMedia()
+        } else {
+            session?.stop()
+            if wasMirroring && audioEnabled, let next = others.first {
+                next.audioRoute = audioRoute
+                next.setAudio(true)
+            }
+        }
         session = nil
         audioState = .off
         inputEnabled = false
@@ -136,6 +160,11 @@ final class AndroidMirrorModel: ObservableObject {
 
     func setAudio(_ enabled: Bool) {
         guard size != nil, audioState != .stopping else { return }
+        if enabled && peers.contains(where: { $0.audioEnabled || $0.audioState == .stopping }) {
+            audioState = .unavailable("这台手机已在另一个投屏窗口转发声音。")
+            return
+        }
+        wantsAudio = enabled
         session?.setAudioPlayback(enabled, route: audioRoute)
     }
 
@@ -231,6 +260,7 @@ final class AndroidMirrorWindow: NSObject, ObservableObject, NSWindowDelegate {
     private(set) var window: MirrorPlaybackWindow?
     private var model: AndroidMirrorModel?
     var onClose: (() -> Void)?
+    var forwardingAudio: Bool { model?.audioEnabled == true }
     func stop() { model?.stop() }
 
     func show(device: Device, scanner: DeviceScanner, app: String? = nil) {
@@ -327,13 +357,13 @@ private struct AndroidMirrorView: View {
                             ForEach(MirrorQuality.allCases, id: \.self) { item in Text(item.rawValue).tag(Optional(item)) }
                             Text("自定义").tag(MirrorQuality?.none)
                         }.labelsHidden().fixedSize().disabled(recording)
-                        .help("切换会重连，声音和控制将关闭")
+                        .help("切换会重连，需重新开启控制")
                         Picker("编码", selection: Binding(get: { model.codec }, set: {
                             if $0 != model.codec { model.start(device: device, scanner: scanner, codec: $0) }
                         })) {
                             ForEach(MirrorVideoCodec.allCases, id: \.self) { Text($0.label) }
                         }.labelsHidden().fixedSize().disabled(recording)
-                        .help("H.265 未能启动时自动重试 H.264；切换会重连并关闭声音和控制")
+                        .help("H.265 未能启动时自动重试 H.264；切换会重连并关闭控制")
                         if device.isWiFiAndroid { Image(systemName: "wifi").help("无线 ADB") }
                         Spacer()
                         extraControls
@@ -383,7 +413,7 @@ private struct AndroidMirrorView: View {
             Toggle("手机声音", isOn: Binding(get: { model.audioEnabled }, set: { model.setAudio($0) }))
                 .toggleStyle(.switch).controlSize(.small)
                 .disabled(model.size == nil || model.audioState == .stopping)
-                .help("开启或停止在 Mac 播放手机声音（⌥M）")
+                .help("在 Mac 播放手机声音（⌥M）。关闭最后一个窗口时将暂停媒体并将手机媒体音量设为 0。")
             Menu {
                 Picker("声音输出", selection: $model.audioRoute) {
                     Text("仅 Mac").tag(AndroidAudioRoute.mac)

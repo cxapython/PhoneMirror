@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 if [[ $# != 0 ]]; then echo '用法：scripts/package-dmg.sh' >&2; exit 2; fi
-version="0.5.16"
+version="0.5.17"
 product="PhoneMirror"
 bundle="com.cxapython.phonemirror"
 network_usage="用于发现和连接已配对的 iPhone、检查本机 AirPlay 接收器，以及发现、配对和连接 Android 无线调试设备。"
@@ -51,7 +51,7 @@ done
 
 mirror="$root/vendor/scrcpy"
 /usr/bin/install -m 644 "$root/Assets/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-/usr/bin/install -m 644 "$mirror/scrcpy-server-v5.0.1.jar" "$app/Contents/Resources/scrcpy-server-v5.0.1.jar"
+/usr/bin/install -m 644 "$mirror/scrcpy-server-v5.1.jar" "$app/Contents/Resources/scrcpy-server-v5.1.jar"
 /usr/bin/install -m 644 "$mirror/LICENSE" "$app/Contents/Resources/ScrcpyNotices/LICENSE"
 /usr/bin/install -m 644 "$mirror/README.md" "$app/Contents/Resources/ScrcpyNotices/README.md"
 wda="$root/vendor/wda"
@@ -68,11 +68,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleVersion</key><string>49</string>
+    <key>CFBundleVersion</key><string>50</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSCameraUsageDescription</key><string>macOS 通过视频采集权限读取你选择的 USB iPhone 屏幕，不使用 Mac 摄像头。</string>
-    <key>NSMicrophoneUsageDescription</key><string>开启「手机声音」时，macOS 通过音频采集权限播放你选择的 USB iPhone 的声音，不使用 Mac 麦克风。</string>
+    <key>NSMicrophoneUsageDescription</key><string>USB 投屏默认在 Mac 播放所选 iPhone 的声音。macOS 需要音频采集权限，不使用 Mac 麦克风。</string>
     <key>NSLocalNetworkUsageDescription</key><string>$network_usage</string>
     <key>NSBonjourServices</key><array><string>_airplay._tcp</string><string>_remotepairing._tcp</string><string>_adb-tls-pairing._tcp</string><string>_adb-tls-connect._tcp</string></array>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
@@ -89,7 +89,8 @@ fi
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict --all-architectures "$app"
 /bin/ln -s /Applications "$stage/Applications"
-/bin/cp "$root/README.md" "$stage/使用说明.md"
+# The disk image cannot contain its own final checksum.
+/usr/bin/sed '/SHA-256：<code>/d' "$root/README.md" > "$stage/使用说明.md"
 
 name="$product-$version-macos-universal.dmg"
 /usr/bin/hdiutil create -quiet -fs HFS+ -volname "$product" -srcfolder "$stage" -format UDZO "$out/$name" -ov

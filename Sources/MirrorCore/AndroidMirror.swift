@@ -60,9 +60,9 @@ extension DeviceScanner {
 
 /// One main mirror and one window per application on each device. Stopped sessions never replay input.
 public final class AndroidMirrorSession: @unchecked Sendable {
-    static let version = "5.0.1"
+    static let version = "5.1"
     static let serverName = "scrcpy-server-v\(version)"
-    static let checksum = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
+    static let checksum = "7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739"
     static func locateServer() -> URL? {
         if let bundled = Bundle.main.url(forResource: serverName, withExtension: "jar") { return bundled }
         #if DEBUG
@@ -77,6 +77,8 @@ public final class AndroidMirrorSession: @unchecked Sendable {
     private let audioQueue = DispatchQueue(label: "com.cxapython.phonemirror.android-mirror.audio", qos: .userInitiated)
     @MainActor private static var active: [UUID: AndroidMirrorSession] = [:]
     private let id = UUID()
+    private let pauseFinished = DispatchGroup()
+    private var muteOnClose = false
     private let inputQueue = DispatchQueue(label: "com.cxapython.phonemirror.android-mirror.input", qos: .userInitiated)
     private let adb: String
     private let serial: String
@@ -122,7 +124,11 @@ public final class AndroidMirrorSession: @unchecked Sendable {
                 if !isStopped { emit(.ended(error.localizedDescription)) }
             }
             stop()
-            audioQueue.async { DispatchQueue.main.async { Self.active[self.id] = nil } }
+            audioQueue.async { [self] in
+                // Covers disabled, unavailable, and not-yet-started audio.
+                muteIfRequested()
+                DispatchQueue.main.async { Self.active[self.id] = nil }
+            }
         }
     }
 
@@ -137,6 +143,49 @@ public final class AndroidMirrorSession: @unchecked Sendable {
         }
         group.notify(queue: .main) { reply() }
         return true
+    }
+
+    /// The remote submix and the speaker may have independent volume levels.
+    /// Pause media before returning the output to Android; never toggle mute.
+    @MainActor public func stopMutingMedia() {
+        pauseFinished.enter()
+        lock.withLock { muteOnClose = true }
+        stop()
+        inputQueue.async { [self] in
+            defer { pauseFinished.leave() }
+            _ = try? adbCommand(["shell", "cmd", "media_session", "dispatch", "pause"], timeout: 1.5)
+        }
+    }
+
+    private func muteIfRequested() {
+        let requested = lock.withLock {
+            defer { muteOnClose = false }
+            return muteOnClose
+        }
+        guard requested else { return }
+        pauseFinished.wait()
+        if !Self.muteMedia(adb: adb, serial: serial) {
+            NSLog("PhoneMirror: Android 未确认媒体静音，请检查手机音量。")
+        }
+    }
+
+    static func muteMedia(adb: String, serial: String) -> Bool {
+        // A rapid reopen may have already acquired a new remote submix. Never
+        // zero its volume, or the next mirror will be silent on the Mac.
+        let selector = ["-s", serial, "shell"]
+        let route = "dumpsys audio | grep -A12 '^- STREAM_MUSIC:' | grep -m1 'Devices:'"
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        repeat {
+            guard let output = try? Command.run(adb, selector + [route], timeout: 1).requireSuccess(),
+                  output.text.contains("Devices:") else { return false }
+            if !output.text.lowercased().contains("remote_submix") {
+                let args = selector + ["cmd", "media_session", "volume", "--stream", "3", "--set", "0", "--get"]
+                guard let result = try? Command.run(adb, args, timeout: 2).requireSuccess() else { return false }
+                return result.text.contains("volume is 0 in range")
+            }
+            Thread.sleep(forTimeInterval: 0.08)
+        } while ContinuousClock.now < deadline
+        return false
     }
 
     public func stop() {
@@ -374,6 +423,8 @@ public final class AndroidMirrorSession: @unchecked Sendable {
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
+        // Mute as soon as the audio server exits, before ADB file/forward cleanup.
+        defer { if !video { muteIfRequested() } }
         defer {
             if process.isRunning {
                 process.terminate()
@@ -398,7 +449,10 @@ public final class AndroidMirrorSession: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.12)
         }
         guard let first = firstConnection else { throw MirrorError.connection }
-        defer { first.shutdown() }
+        defer {
+            if !video { pauseFinished.wait() }
+            first.shutdown()
+        }
         try run(first, port, deadline)
     }
 

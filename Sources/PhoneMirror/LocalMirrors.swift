@@ -58,8 +58,12 @@ final class LocalMirrors {
     }
 
     func finishBeforeQuit() -> [Task<Void, Never>] {
-        for controller in android.values { controller.stop() }
-        let tasks = ios.values.compactMap { $0.finishBeforeQuit() }
+        // Close listeners first so quitting never starts a new audio stream.
+        for controller in android.values.sorted(by: { !$0.forwardingAudio && $1.forwardingAudio }) {
+            controller.stop()
+        }
+        let tasks = ios.values.sorted { !$0.canPauseMedia && $1.canPauseMedia }
+            .compactMap { $0.finishBeforeQuit() }
         return tasks + closing.values.map { $0.1 } + MirrorMedia.finishBeforeQuit()
     }
 }

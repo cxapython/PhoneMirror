@@ -190,7 +190,7 @@ struct IOSVideoSheet: View {
             }
             Text("长边和帧率由 Mac 调整。码率用于录屏，并向 CoreDevice 请求相应传输码率，设备可能忽略请求。\(wireless ? "" : "USB 设置非零码率时将改用 CoreDevice，需要免签 HID 开发服务，不支持 USB 声音或 WDA。")")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("按设备保存。应用时将重新连接，控制和声音会关闭。").font(.caption)
+            Text("按设备保存。应用时将重新连接，需重新开启控制。").font(.caption)
             HStack {
                 Button("恢复默认") { settings = IOSVideoSettings() }; Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)

@@ -99,7 +99,7 @@ enum MirrorInput {
         return data
     }
 
-    // scrcpy 5.0.1, ControlMessageReader. Character injection never writes a clipboard.
+    // scrcpy 5.1, ControlMessageReader. Character injection never writes a clipboard.
     static func command(_ command: AndroidControl) -> Data? {
         switch command {
         case let .key(key, shift): return keyCode(key.rawValue, meta: shift ? 1 : 0)

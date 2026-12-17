@@ -48,7 +48,7 @@ struct AndroidVideoSheet: View {
                     }
                 }.padding(10)
             }
-            Text("按设备保存。应用后重新连接当前窗口，声音和控制会关闭。编码器启动失败会重试默认 H.264。")
+            Text("按设备保存。应用后重新连接当前窗口，需重新开启控制。编码器启动失败会重试默认 H.264。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("恢复默认") { profile = AndroidVideoSettings() }

@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cxapython/PhoneMirror/raw/refs/heads/main/dist/PhoneMirror-0.5.16-macos-universal.dmg"><strong>下载 0.5.16 · Universal DMG</strong></a>
-  <br>SHA-256：<code>42785b4f16bc838889f7f08fdc0171d13a0ab7faadad318a686731a3101906ca</code>
+  <a href="https://github.com/cxapython/PhoneMirror/raw/refs/heads/main/dist/PhoneMirror-0.5.17-macos-universal.dmg"><strong>下载 0.5.17 · Universal DMG</strong></a>
+  <br>SHA-256：<code>2d01275f1125fd9735805b637447c7f5a34c7d7df6cfc94e4a71b445b49530a1</code>
 </p>
 
 <p align="center">
-  <a href="#第一次连接">第一次连接</a> · <a href="#iphone-连接与管理">iPhone 连接与管理</a> · <a href="#android-连接与管理">Android 连接与管理</a> · <a href="#投屏与控制">投屏与控制</a> · <a href="#双向文本剪贴板">双向文本剪贴板</a> · <a href="#横屏游戏模式">横屏游戏模式</a> · <a href="#常见问题">常见问题</a> · <a href="#从源码构建">从源码构建</a>
+  <a href="#第一次连接">第一次连接</a> · <a href="#投屏声音">投屏声音</a> · <a href="#iphone-连接与管理">iPhone 连接与管理</a> · <a href="#android-连接与管理">Android 连接与管理</a> · <a href="#投屏与控制">投屏与控制</a> · <a href="#双向文本剪贴板">双向文本剪贴板</a> · <a href="#横屏游戏模式">横屏游戏模式</a> · <a href="#常见问题">常见问题</a> · <a href="#从源码构建">从源码构建</a>
 </p>
 
 在 Mac 上同时打开多台手机的画面，用鼠标操作，按 `⌥C` 复制屏幕文字，或把一段操作录成视频。设备发现、画面解码、录制和文字识别都在本机完成，不需要注册账号或部署服务器。
@@ -34,6 +34,21 @@
 | **Android** | 开启 USB 调试，插线后在手机上允许连接。缺少 ADB 时按提示自动安装。 | 点「连接 Android」，可扫码、输入六位配对码，或从 USB 切换到 Wi-Fi。 |
 
 按 `⌘R` 刷新设备列表，双击设备或选中后按 `⌘↩` 打开投屏。关闭管理窗口后仍可从菜单栏打开设备，按 `⌘Q` 退出应用。
+
+## 投屏声音
+
+**0.5.17** 起，支持声音转发的直连模式会在出现画面后自动尝试播放手机声音。无需打开鼠标控制。
+
+| 连接方式 | 投屏时 | 正常关闭最后一个窗口时 |
+| --- | --- | --- |
+| **Android 11+ · USB / Wi-Fi** | 默认「仅 Mac」，按 `⌥M` 开关播放 | 请求暂停，再将手机媒体音量设为 0；不调节铃声和闹钟 |
+| **iPhone · USB，码率自动** | 默认在 Mac 播放，首次需允许麦克风权限 | 已开启免签 HID 时尝试暂停；只读和 WDA 模式不发送暂停指令 |
+| **iPhone · Wi-Fi 或 USB 指定码率** | CoreDevice 模式仅传画面，不播放声音 | 已开启免签 HID 时尝试暂停 |
+| **iPhone · AirPlay** | 接收画面和声音 | 由 iPhone 管理播放状态 |
+
+> **iPhone 暂停不等于静音。** PhoneMirror 不能直接把 iPhone 的媒体音量设为 0。游戏等不响应暂停指令的应用仍可能外放。需要确保安静时，请在结束投屏前手动确认手机的媒体音量。
+
+Android 13 无线真机已验证：投屏自动启用「仅 Mac」，关窗后手机媒体音量为 0，铃声和闹钟音量不变；重新投屏仍可启用 Mac 音频。iPhone 的暂停指令已通过模拟测试，实际播放效果待真机验证。
 
 ## iPhone 连接与管理
 
@@ -89,7 +104,7 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 | **设备名旁的铅笔 / 工具栏 → 历史设备** | 设置本机昵称，查看最近 50 台设备。保存了无线地址的离线设备可以重连，端口变化时需重新填写。忘记离线设备会移除对应的历史、昵称和 Android 画质设置，不撤销手机上的 ADB 授权。 |
 | **设备详情 → 控制权限诊断** | 查看系统报告的输入和安装权限。小米、Redmi、POCO 会额外提示检查「USB 调试（安全设置）」和「USB 安装」。厂商附加开关需在手机上核实。 |
 
-部分应用不支持虚拟显示器，或会将主屏任务移入独立窗口。关闭独立窗口可能结束该任务。画质参数是请求值，实际效果取决于设备与网络；保存时会重连当前窗口，需重新开启声音和控制。所选编码器启动失败时会尝试默认 H.264。
+部分应用不支持虚拟显示器，或会将主屏任务移入独立窗口。关闭独立窗口可能结束该任务。画质参数是请求值，实际效果取决于设备与网络；保存时会重连当前窗口，需重新开启控制。所选编码器启动失败时会尝试默认 H.264。
 
 ### Android 键盘与系统操作
 
@@ -106,9 +121,11 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 | 熄屏投屏 | `⌥D` | 请求关闭手机实体屏幕并保留 Mac 画面，再按恢复。关闭控制或结束连接时会尝试恢复显示。若设备未恢复，请使用手机电源键。 |
 | 音量 / 手机声音 | `⌥↑`、`⌥↓` / `⌥M` | 前两项调整手机音量；`⌥M` 开关 Mac 播放，无需开启鼠标控制。 |
 
-**声音输出**：先关闭「手机声音」，再点旁边的扬声器图标，选择「仅 Mac」或「手机和 Mac」，最后重新打开声音。双端播放需要 Android 13 及以上，部分应用不允许共享音频。
+**双端播放**：Android 13 及以上可先关闭「手机声音」，点旁边的扬声器图标，选「手机和 Mac」，再打开声音。同一台手机只转发一路声音，部分应用不允许共享音频。
 
-**USB 意外断开**：主屏投屏窗口会等待原手机约 30 秒。重新插线并授权后尝试恢复画面，不自动开启控制、直输、录制或声音。可点「停止等待」。独立应用窗口不会自动重启应用，也不提供熄屏、旋转、电源或系统面板操作。
+**结束投屏防外放**：退出 PhoneMirror 或正常关闭同一台手机的最后一个投屏窗口时，应用会先请求暂停，等声音切回手机后再将媒体音量设为 0 并读回确认。切换画质、旋转屏幕或关闭其中一个窗口不会触发静音。突然拔线、断网、应用不响应暂停或手机拒绝调节时，仍可能外放。
+
+**USB 意外断开**：主屏投屏窗口会等待原手机约 30 秒。重新插线并授权后尝试恢复画面，声音沿用窗口设置，不自动开启控制、直输或录制。可点「停止等待」。独立应用窗口不会自动重启应用，也不提供熄屏、旋转、电源或系统面板操作。
 
 ## 投屏与控制
 
@@ -116,7 +133,7 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 | --- | --- |
 | **同时查看多台设备** | 每台手机独立开窗，可置顶或全屏。 |
 | **提取画面内容** | 截图可保存或复制到剪贴板。按 `⌥C` 识别当前画面的文字并复制。 |
-| **录制操作** | 点录屏按钮开始，再点一次保存为 MOV。录屏不含声音，可另行开启「手机声音」在 Mac 上播放。 |
+| **录制操作** | 点录屏按钮开始，再点一次保存为 MOV。录屏文件不含声音，Mac 播放不受影响。 |
 | **操作 Android** | 打开「允许鼠标控制」后可点击、拖动、直接打字、粘贴文字和发送导航键。可选画质和 H.264 / H.265 编码。 |
 | **管理设备** | 在设备详情查看日志和应用列表。Android 支持查看界面节点、安装 APK；iPhone 可选用 LiveContainer 导入 IPA。 |
 
@@ -199,6 +216,15 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 ## 常见问题
 
 <details>
+<summary><strong>有画面，但 Mac 没有声音？</strong></summary>
+
+1. 确认手机正在播放有声内容，检查 Mac 的当前输出设备与音量。录屏保存的 MOV 本身不含声音。
+2. **Android**：检查「手机声音」和同一台手机的其他投屏窗口。使用双端播放时若只有手机出声，先切回「仅 Mac」重试。
+3. **iPhone**：用 USB 直连并把码率设为「自动」，在「系统设置 → 隐私与安全性 → 麦克风」中允许 PhoneMirror，再打开「手机声音」。需要无线声音时请选择 AirPlay。
+
+</details>
+
+<details>
 <summary><strong>提示「CoreDevice 屏幕流已占用」怎么办？</strong></summary>
 
 PhoneMirror 会显示音视频流数量和检测时的最长运行时长。如果会话标识与本机近期成功连接的记录匹配，会提示可能存在未释放的旧连接。运行时间长不代表会话已经失效。
@@ -263,7 +289,7 @@ swift test --filter Clipboard
 # 生成 Intel 和 Apple 芯片共用的 DMG
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ./scripts/package-dmg.sh
-(cd dist && shasum -a 256 -c PhoneMirror-0.5.16-macos-universal.dmg.sha256)
+(cd dist && shasum -a 256 -c PhoneMirror-0.5.17-macos-universal.dmg.sha256)
 ```
 
 [键位测试](Tests/PhoneMirrorTests/GameKeyMappingTests.swift)模拟 19 种按键及鼠标输入，检查左右两种横屏方向下的触点坐标和抬起事件。测试在 Mac 上捕获 HID 数据包，**不代表已在《原神》真机中逐键验证**。需要手机或下载开发者镜像的集成测试默认跳过。
@@ -277,7 +303,7 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 | [Sources/MirrorCore](Sources/MirrorCore) | 设备扫描、音视频、控制协议、OCR 与录制 |
 | [Helpers/PhoneHID](Helpers/PhoneHID) | Rust USB / Wi-Fi 投屏与 HID 助手、文件共享和开发者镜像处理 |
 | [Tests](Tests) | 核心模块、键鼠输入和可选真机测试 |
-| [vendor](vendor) | [scrcpy 5.0.1](vendor/scrcpy/README.md)（Apache-2.0）、[Appium WebDriverAgent 11.1.6](vendor/wda/README.md)（BSD）的原始文件、校验值与许可 |
+| [vendor](vendor) | [scrcpy 5.1](vendor/scrcpy/README.md)（Apache-2.0）、[Appium WebDriverAgent 11.1.6](vendor/wda/README.md)（BSD）的原始文件、校验值与许可 |
 
 Rust 依赖由 `Helpers/PhoneHID/Cargo.lock` 固定。安装包中的许可清单位于 `PhoneMirror.app/Contents/Resources/HID-NOTICES.txt`。
 

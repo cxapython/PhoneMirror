@@ -28,6 +28,23 @@ final class IOSAccessoryTests: XCTestCase {
         XCTAssertEqual(bytes, expected)
     }
 
+    @MainActor func testOnlyLastPlayingWindowSendsOneWayPause() async throws {
+        let first = IOSMirrorModel(pendingRelease: nil), last = IOSMirrorModel(pendingRelease: nil)
+        let a = try sink(), b = try sink()
+        for (model, tool) in [(first, a), (last, b)] {
+            let hid = IOSHIDControl()
+            try await hid.start(helper: tool, serial: "test") {}
+            model.updateFrameSize(CGSize(width: 400, height: 800))
+            model.attachHID(hid)
+        }
+        await first.stop()?.value
+        await last.stop()?.value
+        await last.stop()?.value
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: a.path + ".frames")), Data())
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: b.path + ".frames")),
+                       Data([0x37, 4]) + Data(count: 7))
+    }
+
     func testKeyReportsIncludeModifiersAndReleaseOverlappingKeys() {
         var keys = IOSKeyboard()
         XCTAssertEqual(keys.report(code: 0, type: .keyDown, flags: .shift), [4, 0xe1])
@@ -60,7 +77,7 @@ final class IOSAccessoryTests: XCTestCase {
         XCTAssertEqual(hid.orientation, .portLeft)
         model.updateFrameSize(CGSize(width: 1000, height: 2000))
         XCTAssertEqual(hid.orientation, .portrait)
-        await model.stop()?.value
+        await model.stop(ending: false)?.value
         event(.orientation(.portLeft))
         XCTAssertNil(model.detected)
         let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
@@ -163,6 +180,7 @@ final class IOSAccessoryTests: XCTestCase {
         await model.stop()?.value
         let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
         let close = Data([0x33]) + Data(count: 8)
-        XCTAssertEqual(bytes, Data([0x30,4,0xe1]) + Data(count: 6) + close + close)
+        let pause = Data([0x37, 4]) + Data(count: 7)
+        XCTAssertEqual(bytes, Data([0x30,4,0xe1]) + Data(count: 6) + close + close + pause)
     }
 }

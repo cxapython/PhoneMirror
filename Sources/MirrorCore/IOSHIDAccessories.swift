@@ -78,7 +78,7 @@ extension IOSHIDControl {
     }
 }
 
-public enum IOSDeviceButton: UInt8, Sendable { case power = 1, softwareKeyboard, home }
+public enum IOSDeviceButton: UInt8, Sendable { case power = 1, softwareKeyboard, home, pauseMedia }
 
 extension IOSHIDControl {
     public func press(_ button: IOSDeviceButton) -> Bool {

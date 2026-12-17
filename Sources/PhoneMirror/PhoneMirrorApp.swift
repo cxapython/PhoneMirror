@@ -56,10 +56,10 @@ final class PhoneMirrorAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let group = DispatchGroup()
+        var pending = mirrors.finishBeforeQuit()
         group.enter()
         let android = AndroidMirrorSession.finishBeforeQuit { group.leave() }
         if !android { group.leave() }
-        var pending = mirrors.finishBeforeQuit()
         if let receiver = AirPlayReceiver.shared.stopWindow() { pending.append(receiver) }
         for task in pending {
             group.enter()

@@ -52,6 +52,9 @@ final class IOSMirrorModel: ObservableObject {
     let layer = AVSampleBufferDisplayLayer()
     let media = MirrorMedia()
     private var session: IOSMirrorSession?
+    private var wantsAudio = true
+    private var deviceID: Device.ID?
+    private static let playingWindows = NSHashTable<IOSMirrorModel>.weakObjects()
     private var streaming: IOSHIDControl?
     private var firstFrameTimeout: Task<Void, Never>?
     private(set) var wireless = false
@@ -186,7 +189,7 @@ final class IOSMirrorModel: ObservableObject {
         }
     }
 
-    private var hid: IOSHIDControl?
+    private(set) var hid: IOSHIDControl?
     private var control: IOSWDAControl?
     private var controlRevision = 0
     private var connecting: Task<Void, Never>?
@@ -201,7 +204,8 @@ final class IOSMirrorModel: ObservableObject {
     }
 
     func start(_ device: Device, wireless: Bool? = nil) {
-        let previous = stop()
+        let previous = stop(ending: false)
+        deviceID = device.id.lowercased()
         if let wireless { self.wireless = wireless }
         let data = UserDefaults.standard.data(forKey: "ios.video." + device.id)
         settings = data.flatMap { try? JSONDecoder().decode(IOSVideoSettings.self, from: $0) } ?? IOSVideoSettings()
@@ -281,10 +285,13 @@ final class IOSMirrorModel: ObservableObject {
         guard renderer.isReadyForMoreMediaData else { return }
         renderer.enqueue(sample)
         media.display(sample)
+        let firstFrame = frameSize == nil
         updateFrameSize(CGSize(width: width, height: height))
+        if firstFrame && wantsAudio && !coreVideo { setAudio(true) }
     }
 
     func updateFrameSize(_ size: CGSize) {
+        if frameSize == nil { Self.playingWindows.add(self) }
         if frameSize != size {
             if size.width <= size.height { lastLandscape = nil; detected = nil }
             // Release any held fingers before changing the picture geometry. Keep
@@ -302,7 +309,13 @@ final class IOSMirrorModel: ObservableObject {
     }
 
     @discardableResult
-    func stop() -> Task<Void, Never>? {
+    func stop(ending: Bool = true) -> Task<Void, Never>? {
+        Self.playingWindows.remove(self)
+        // Read-only mirrors must stay read-only. Pause is idempotent; volume
+        // keys can adjust the ringer instead of the media stream on iPhone.
+        let pause = ending && frameSize != nil && hid != nil &&
+            !Self.playingWindows.allObjects.contains { $0.deviceID == deviceID }
+        if pause { _ = hid?.press(.pauseMedia) }
         firstFrameTimeout?.cancel(); firstFrameTimeout = nil
         let remote = streaming
         let attached = remote != nil && remote === hid
@@ -320,8 +333,9 @@ final class IOSMirrorModel: ObservableObject {
             }
         } else if let session {
             pendingRelease = Task {
+                if pause { await pending?.value }
                 await session.stopAndWait()
-                await pending?.value
+                if !pause { await pending?.value }
             }
         } else if let pending {
             pendingRelease = pending
@@ -339,6 +353,7 @@ final class IOSMirrorModel: ObservableObject {
 
     func setAudio(_ enabled: Bool) {
         guard frameSize != nil, session != nil, !audioBusy, audioEnabled != enabled else { return }
+        wantsAudio = enabled
         let expected = revision
         audioError = nil
         audioBusy = true
@@ -632,6 +647,7 @@ final class IOSMirrorWindow: NSObject, ObservableObject, NSWindowDelegate {
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { self.window?.effects.setFullScreen(false); transitioning = false }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { transitioning = false }
 
+    var canPauseMedia: Bool { model?.hid != nil && model?.frameSize != nil }
     func finishBeforeQuit() -> Task<Void, Never>? { model?.stop() }
 
     func windowWillClose(_ notification: Notification) {
@@ -909,7 +925,7 @@ private struct IOSMirrorView: View {
         Toggle("手机声音", isOn: Binding(get: { model.audioEnabled }, set: { model.setAudio($0) }))
             .toggleStyle(.switch).controlSize(.small)
             .disabled(model.frameSize == nil || model.audioBusy)
-            .help("在 Mac 的默认音频输出播放这台 iPhone 的 USB 声音")
+            .help("默认在 Mac 播放 USB 声音。关闭最后一个窗口时，已开启的免签 HID 会尝试暂停媒体，不改变 iPhone 音量。")
     }
 
     @ViewBuilder private var accessoryErrors: some View {
