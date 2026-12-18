@@ -325,6 +325,52 @@ final class IOSControlIntegrationTests: XCTestCase {
         await controller.disconnect()
     }
 
+    @MainActor func testWiFiVideoReleaseReusesTransportAndRequiresFreshConsent() async throws {
+        let old = String(repeating: "a", count: 64)
+        let new = String(repeating: "b", count: 64)
+        let tool = try fixture("""
+        test "$1" = --wifi-mirror && test "$2" = selected || exit 2
+        shift 2
+        if [ "$1" = --release ]; then
+            test "$2" = '\(old)' || exit 2
+            shift 2
+            hash='\(new)'
+            touch "$0.release"
+        else
+            hash='\(old)'
+        fi
+        test "$#" = 4 && test "$1" = 12 && test "$2" = '192.0.2.1:1234' &&
+            test "$3" = 'identifier' && test "$4" = 'tag' || exit 2
+        echo "BUSY $hash 1 1 42 -"
+        exit 1
+        """)
+        let options = ["12", "192.0.2.1:1234", "identifier", "tag"]
+        let mark = tool.path + ".release"
+        var observed: IOSHIDStreamConflict?
+        do {
+            try await IOSHIDControl().start(helper: tool, serial: "selected", video: { _ in }, videoOptions: options) {}
+            XCTFail("retry must not release streams")
+        } catch let conflict as IOSHIDStreamConflict { observed = conflict }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mark))
+        let confirmed = try XCTUnwrap(observed)
+        XCTAssertFalse(confirmed.changed)
+        do {
+            try await IOSHIDControl().start(helper: tool, serial: "other", releasing: confirmed,
+                                            video: { _ in }, videoOptions: options) {}
+            XCTFail("must not release another phone")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("会话标识")) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mark))
+        do {
+            try await IOSHIDControl().start(helper: tool, serial: "selected", releasing: confirmed,
+                                            video: { _ in }, videoOptions: options) {}
+            XCTFail("changed session must be confirmed again")
+        } catch let conflict as IOSHIDStreamConflict {
+            XCTAssertTrue(conflict.changed)
+            XCTAssertEqual(conflict.fingerprint, new)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mark))
+    }
+
     @MainActor func testHIDRecognizesPreviousReadySession() async throws {
         let key = "mirror.hid.recentSessionIDs"
         let saved = UserDefaults.standard.stringArray(forKey: key)

@@ -39,6 +39,8 @@ private final class IOSMirrorFrames: @unchecked Sendable {
 final class IOSMirrorModel: ObservableObject {
     @Published private(set) var frameSize: CGSize?
     @Published private(set) var failure: String?
+    @Published private(set) var videoStreamConflict: IOSHIDStreamConflict?
+    @Published private(set) var releasingVideoStream = false
     @Published private(set) var audioEnabled = false
     @Published private(set) var audioBusy = false
     @Published private(set) var audioError: String?
@@ -215,7 +217,8 @@ final class IOSMirrorModel: ObservableObject {
         layer.backgroundColor = NSColor.black.cgColor
     }
 
-    func start(_ device: Device, wireless: Bool? = nil) {
+    func start(_ device: Device, wireless: Bool? = nil, releasing: IOSHIDStreamConflict? = nil) {
+        guard releasing == nil || (wireless == nil && videoStreamConflict == releasing) else { return }
         let previous = stop(ending: false)
         deviceID = device.id.lowercased()
         if let wireless { self.wireless = wireless }
@@ -224,6 +227,7 @@ final class IOSMirrorModel: ObservableObject {
         media.recordingMbps = settings.bitrate
         if coreVideo { useHID = true }
         let advanced = coreVideo
+        releasingVideoStream = advanced && releasing != nil
         let filter = IOSVideoFilter(settings)
         failure = nil
         controlError = nil
@@ -267,11 +271,14 @@ final class IOSMirrorModel: ObservableObject {
                         self.fail("iPhone 屏幕连接已断开，请检查设备和网络。")
                     }
                     if self.wireless {
-                        try await controller.mirrorWiFi(device, settings: self.settings, video: callback, onExit: ended)
+                        try await controller.mirrorWiFi(device, settings: self.settings, releasing: releasing,
+                                                        video: callback, onExit: ended)
                     } else {
-                        try await controller.mirrorUSB(device, settings: self.settings, video: callback, onExit: ended)
+                        try await controller.mirrorUSB(device, settings: self.settings, releasing: releasing,
+                                                        video: callback, onExit: ended)
                     }
                     guard self.revision == expected else { await controller.disconnect(); return }
+                    self.releasingVideoStream = false
                     self.attachStream(controller, filter: filter)
                     self.firstFrameTimeout = Task { [weak self] in
                         try? await Task.sleep(for: .seconds(10))
@@ -283,7 +290,7 @@ final class IOSMirrorModel: ObservableObject {
                 }
             } catch {
                 guard self.revision == expected else { return }
-                self.fail(error.localizedDescription)
+                self.fail(error.localizedDescription, conflict: error as? IOSHIDStreamConflict)
             }
         }
     }
@@ -315,9 +322,10 @@ final class IOSMirrorModel: ObservableObject {
         }
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ message: String, conflict: IOSHIDStreamConflict? = nil) {
         stop()
         failure = message
+        videoStreamConflict = conflict
     }
 
     @discardableResult
@@ -338,6 +346,8 @@ final class IOSMirrorModel: ObservableObject {
         revision += 1
         attempt?.cancel()
         attempt = nil
+        videoStreamConflict = nil
+        releasingVideoStream = false
         media.stop()
         if let remote {
             pendingRelease = Task {
@@ -779,10 +789,18 @@ private struct IOSMirrorView: View {
                     if let failure = model.failure {
                         VStack(spacing: 12) {
                             Text(failure).multilineTextAlignment(.center).textSelection(.enabled)
-                            Button("重试") { model.start(device) }
+                            if model.videoStreamConflict != nil {
+                                HStack {
+                                    Button("重新检测") { model.start(device) }
+                                    Button("释放占用并重新连接") { confirmRelease = true }
+                                        .accessibilityIdentifier("releaseVideoStreams")
+                                }
+                            } else {
+                                Button("重试") { model.start(device) }
+                            }
                         }.padding(24)
                     } else if model.resolution == nil {
-                        ProgressView("正在连接 iPhone 画面…")
+                        ProgressView(model.releasingVideoStream ? "正在核对并释放占用的屏幕流…" : "正在连接 iPhone 画面…")
                     }
                 }
                 .environment(\.colorScheme, .dark)
@@ -813,13 +831,15 @@ private struct IOSMirrorView: View {
         } message: { option in
             Text(option.confirmation)
         }
-        .alert("释放 \(device.name) 的 CoreDevice 屏幕流？", isPresented: $confirmRelease, presenting: model.streamConflict) { conflict in
+        .alert("释放 \(device.name) 的 CoreDevice 屏幕流？", isPresented: $confirmRelease, presenting: model.videoStreamConflict ?? model.streamConflict) { conflict in
             Button("取消", role: .cancel) {}
             Button("释放占用并重新连接", role: .destructive) {
-                model.setControl(true, for: device, scanner: scanner, releasing: conflict)
+                if model.videoStreamConflict == conflict { model.start(device, releasing: conflict) }
+                else { model.setControl(true, for: device, scanner: scanner, releasing: conflict) }
             }
         } message: { conflict in
-            Text((conflict.errorDescription ?? "") + "\n\n将结束这台 iPhone 上的所有 CoreDevice 音视频流，其他应用的投屏也可能中断。随后会重新连接免签 HID。")
+            let reconnect = model.videoStreamConflict == conflict ? "随后会重新连接投屏。" : "随后会重新连接免签 HID。"
+            Text((conflict.errorDescription ?? "") + "\n\n将结束这台 iPhone 上的所有 CoreDevice 音视频流，其他应用的投屏也可能中断。" + reconnect)
         }
         .sheet(isPresented: $settingsVisible) {
             WDASettings(device: device, scanner: scanner, connected: model.controlEnabled, managed: model.managed) {

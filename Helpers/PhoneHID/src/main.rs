@@ -274,6 +274,38 @@ async fn control(mut session: Session, mut rx: tokio::sync::mpsc::Receiver<Input
     result
 }
 
+fn is_fingerprint(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn video_arguments<'a>(
+    mode: &str,
+    args: &'a [String],
+) -> Option<(u32, &'a [String], Option<&'a str>)> {
+    let (confirmed, args) = match args {
+        [flag, signature, rest @ ..] if flag == "--release" && is_fingerprint(signature) => {
+            (Some(signature.as_str()), rest)
+        }
+        _ => (None, args),
+    };
+    let [mbps, services @ ..] = args else {
+        return None;
+    };
+    let bps @ 0..=80 = mbps.parse::<u32>().ok()? else {
+        return None;
+    };
+    match mode {
+        "--wifi-mirror"
+            if !services.is_empty() && services.len() % 3 == 0 && services.len() <= 192 =>
+        {
+            ()
+        }
+        "--usb-video" if services.is_empty() => (),
+        _ => return None,
+    }
+    Some((bps, services, confirmed))
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().collect();
@@ -321,25 +353,18 @@ async fn main() -> std::process::ExitCode {
     let mut endpoints: &[String] = &[];
     let mut rate = None;
     let folder = match args.as_slice() {
-        [_, mode, _, mbps, services @ ..]
-            if (mode == "--wifi-mirror"
-                && !services.is_empty()
-                && services.len() % 3 == 0
-                && services.len() <= 192)
-                || (mode == "--usb-video" && services.is_empty()) =>
-        {
-            let Ok(bps @ 0..=80) = mbps.parse::<u32>() else {
+        [_, mode, _, options @ ..] if matches!(mode.as_str(), "--wifi-mirror" | "--usb-video") => {
+            let Some((bps, services, signature)) = video_arguments(mode, options) else {
                 return 2.into();
             };
             rate = Some(bps);
             endpoints = services;
+            confirmed = signature;
             None
         }
         [_, mode, _] if matches!(mode.as_str(), "--check" | "--control" | "--ddi-info") => None,
         [_, mode, _, fingerprint]
-            if mode == "--release-and-control"
-                && fingerprint.len() == 64
-                && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            if mode == "--release-and-control" && is_fingerprint(fingerprint) =>
         {
             confirmed = Some(fingerprint.as_str());
             None
@@ -447,6 +472,51 @@ async fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_release_requires_a_fingerprint_and_valid_transport_options() {
+        let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let signature = "a".repeat(64);
+        let plain = args(&["12", "endpoint", "identifier", "tag"]);
+        let wifi = args(&[
+            "--release",
+            &signature,
+            "12",
+            "endpoint",
+            "identifier",
+            "tag",
+        ]);
+        let usb = args(&["--release", &signature, "0"]);
+        assert_eq!(
+            video_arguments("--wifi-mirror", &plain),
+            Some((12, &plain[1..], None))
+        );
+        assert_eq!(
+            video_arguments("--wifi-mirror", &wifi),
+            Some((12, &wifi[3..], Some(signature.as_str())))
+        );
+        assert_eq!(
+            video_arguments("--usb-video", &usb),
+            Some((0, &usb[3..], Some(signature.as_str())))
+        );
+        assert!(video_arguments("--wifi-mirror", &usb).is_none());
+        assert!(video_arguments("--usb-video", &wifi).is_none());
+        assert!(
+            video_arguments(
+                "--wifi-mirror",
+                &args(&[
+                    "--release",
+                    "invalid",
+                    "12",
+                    "endpoint",
+                    "identifier",
+                    "tag"
+                ])
+            )
+            .is_none()
+        );
+        assert!(video_arguments("--usb-video", &args(&["--release", &signature, "81"])).is_none());
+    }
+
     #[test]
     fn contacts_and_release() {
         let p = decode(&[2, 0, 128, 255, 255, 1, 0, 2, 0], &[]).unwrap();

@@ -79,7 +79,7 @@ public final class IOSHIDControl {
         case "NO_TOUCH": return .failed("CoreDevice 未提供主触摸屏，已保持只读。")
         case "BUSY": return .failed("CoreDevice 屏幕流已占用，无法核实会话标识。请结束原投屏会话后重试。")
         case "RELEASE_FAILED": return .failed("设备未能释放 CoreDevice 屏幕流。请在原应用中结束投屏后重试。")
-        case "RELEASE_PENDING": return .failed("已请求释放，但设备仍报告占用。请稍后重新开启鼠标控制。")
+        case "RELEASE_PENDING": return .failed("已请求释放，但设备仍报告占用。请稍后重新检测。")
         case "STREAM", "TIMEOUT": return .failed("CoreDevice 屏幕流未就绪。请保持手机解锁，检查是否正在通话或被其他应用占用。")
         default: return .failed("CoreDevice 连接中断，请检查设备和开发者模式。")
         }
@@ -122,6 +122,17 @@ public final class IOSHIDControl {
 
     func start(helper: URL, serial: String, releasing: IOSHIDStreamConflict? = nil,
                video: (@Sendable (IOSMirrorSession.Event) -> Void)? = nil, videoOptions: [String] = [], onExit: @escaping @MainActor () -> Void) async throws {
+        if let releasing, releasing.serial != serial { throw Self.failure("BUSY") }
+        let arguments: [String]
+        if video != nil {
+            guard !videoOptions.isEmpty else { throw Self.failure("WIFI_MISSING") }
+            let releaseOptions = releasing.map { ["--release", $0.fingerprint] } ?? []
+            arguments = [videoOptions.count == 1 ? "--usb-video" : "--wifi-mirror", serial] + releaseOptions + videoOptions
+        } else if let releasing {
+            arguments = ["--release-and-control", serial, releasing.fingerprint]
+        } else {
+            arguments = ["--control", serial]
+        }
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw Self.failure("USB") }
         let output = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
@@ -131,15 +142,7 @@ public final class IOSHIDControl {
               fcntl(pair[0], F_SETFD, FD_CLOEXEC) == 0 else { throw Self.failure("DISCONNECTED") }
         let status = Pipe()
         process.executableURL = helper
-        if video != nil {
-            guard !videoOptions.isEmpty else { throw Self.failure("WIFI_MISSING") }
-            process.arguments = [videoOptions.count == 1 ? "--usb-video" : "--wifi-mirror", serial] + videoOptions
-        } else if let releasing {
-            guard releasing.serial == serial else { throw Self.failure("BUSY") }
-            process.arguments = ["--release-and-control", serial, releasing.fingerprint]
-        } else {
-            process.arguments = ["--control", serial]
-        }
+        process.arguments = arguments
         process.standardInput = reader
         process.standardOutput = status
         let events = Pipe()

@@ -101,20 +101,22 @@ private final class IOSBonjour: NSObject, @preconcurrency NetServiceBrowserDeleg
 
 extension IOSHIDControl {
     public func mirrorUSB(_ phone: Device, settings: IOSVideoSettings,
+                          releasing: IOSHIDStreamConflict? = nil,
                           video: @escaping @Sendable (IOSMirrorSession.Event) -> Void,
                           onExit: @escaping @MainActor () -> Void) async throws {
         try DeviceScanner.requireIOSDevice(phone)
-        try await start(helper: Self.executable(), serial: phone.serial, video: video,
+        try await start(helper: Self.executable(), serial: phone.serial, releasing: releasing, video: video,
                         videoOptions: [String(settings.bitrate)], onExit: onExit)
     }
 
     public func mirrorWiFi(_ phone: Device, settings: IOSVideoSettings,
+                           releasing: IOSHIDStreamConflict? = nil,
                            video: @escaping @Sendable (IOSMirrorSession.Event) -> Void,
                            onExit: @escaping @MainActor () -> Void) async throws {
         try DeviceScanner.requireIOSDevice(phone)
         let endpoints = try await IOSBonjour().discover()
         try Task.checkCancellation()
-        try await start(helper: Self.executable(), serial: phone.serial, video: video,
+        try await start(helper: Self.executable(), serial: phone.serial, releasing: releasing, video: video,
                         videoOptions: [String(settings.bitrate)] + endpoints, onExit: onExit)
     }
 }

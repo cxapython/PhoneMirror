@@ -282,7 +282,7 @@ Up to five simultaneous touches let you move, turn, and attack together. Switchi
 <details>
 <summary><strong>What if the CoreDevice screen stream is in use?</strong></summary>
 
-PhoneMirror reports the number of audio and video streams and the longest running time at detection. If a session ID matches a recent successful connection on this Mac, it flags a possible leftover session. A long runtime alone does not mean a session is stale.
+For Wi-Fi and USB mirroring at a fixed bitrate, the mirror window shows the recovery options. You do not need a cable to release a Wi-Fi session. PhoneMirror reports the number of audio and video streams and the longest running time at detection. If a session ID matches a recent successful connection on this Mac, it flags a possible leftover session. A long runtime alone does not mean a session is stale.
 
 - If you stopped mirroring in the original app, click **Check Again** (重新检测). PhoneMirror connects when the stream is free.
 - If you no longer need the original session, choose **Release and Reconnect** (释放占用并重新连接) and confirm. This ends **all CoreDevice audio and video streams on that iPhone** and may interrupt other apps. A changed session requires fresh confirmation. Forced release is unavailable for unidentified sessions.
