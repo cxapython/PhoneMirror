@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="500" viewBox="0 0 1440 500" role="img">
+<title>PhoneMirror · Mirror iPhone and Android screens on macOS 13 or later</title>
+<defs><clipPath id="bounds"><rect width="1440" height="500" rx="28"/></clipPath>
+
+
+    <linearGradient id="base" x1="0.12" y1="0" x2="0.92" y2="1">
+      <stop stop-color="#263FD9"/>
+      <stop offset=".46" stop-color="#182B8F"/>
+      <stop offset="1" stop-color="#101743"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#BBCBFF" stop-opacity=".48"/>
+      <stop offset=".55" stop-color="#7998FF" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#6383F7" stop-opacity=".08"/>
+    </linearGradient>
+    <radialGradient id="halo" cx=".72" cy=".34" r=".52">
+      <stop stop-color="#2081FD" stop-opacity=".46"/>
+      <stop offset="1" stop-color="#2081FD" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="phone" x1=".1" y1="0" x2=".8" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#B6D1FF"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="0" y1=".82" x2="1" y2=".1">
+      <stop stop-color="#49EED6"/>
+      <stop offset="1" stop-color="#A6FFEA"/>
+    </linearGradient>
+  <g id="icon">
+  <rect x="94" y="106" width="836" height="836" rx="194" fill="#080E2E" opacity=".17"/>
+  <rect x="96" y="96" width="832" height="832" rx="192" fill="url(#base)"/>
+  <rect x="96" y="96" width="832" height="832" rx="192" fill="url(#halo)"/>
+  <rect x="100" y="100" width="824" height="824" rx="188" fill="none" stroke="url(#rim)" stroke-width="8"/>
+  <rect x="307" y="267" width="253" height="486" rx="65" fill="#10194D" opacity=".37" transform="translate(0 13)"/>
+  <rect x="307" y="267" width="253" height="486" rx="65" fill="#151E61" stroke="url(#phone)" stroke-width="43"/>
+  <path d="M405 328h57M403 686h61" fill="none" stroke="url(#phone)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M603 432c48 6 84 38 91 77m-79-155c83 8 151 70 164 148" fill="none" stroke="url(#signal)" stroke-width="38" stroke-linecap="round"/>
+  <circle cx="620" cy="516" r="22" fill="#74FAE1"/>
+</g>
+<linearGradient id="night" x1="0.08" y1="0.25" x2="1" y2="0.85"><stop offset="0" stop-color="#0A1431"/><stop offset="0.53" stop-color="#152662"/><stop offset="1" stop-color="#16579D"/></linearGradient>
+<linearGradient id="silver" x2="0" y2="1"><stop offset="0" stop-color="#617894"/><stop offset="0.65" stop-color="#B2CCEA"/><stop offset="0.97" stop-color="#ECF6FF"/><stop offset="1" stop-color="#8396B3"/></linearGradient>
+<linearGradient id="sky" x2="0" y2="1"><stop offset="0" stop-color="#292887"/><stop offset="0.24" stop-color="#6763DC"/><stop offset="0.45" stop-color="#FD91A3"/><stop offset="0.66" stop-color="#FFC279"/><stop offset="1" stop-color="#4D80C8"/></linearGradient>
+<linearGradient id="water" x2="0" y2="1"><stop offset="0" stop-color="#FFB596"/><stop offset="0.24" stop-color="#B47BC1"/><stop offset="1" stop-color="#122C75"/></linearGradient>
+<radialGradient id="sunset"><stop stop-color="#FFECC3"/><stop offset="1" stop-color="#FF9752" stop-opacity="0"/></radialGradient>
+<g id="view">
+<rect width="600" height="300" fill="url(#sky)"/>
+<ellipse cx="344" cy="161" rx="265" ry="138" fill="url(#sunset)"/>
+<circle cx="344" cy="149" r="47" fill="#FFF3D3"/>
+<path d="M0 135L85 88L116 106L153 98L253 144L286 138L351 163L431 119L454 125L524 84L600 100V210H0Z" fill="#9866B6"/>
+<path d="M0 119L98 137L128 125L196 148L229 158L246 151L334 181L397 158L430 162L524 129L600 134V214H0Z" fill="#6A59B1"/>
+<rect y="182" width="600" height="118" fill="url(#water)"/>
+<path d="M0 100L73 135L109 138L154 160L196 168L257 188L0 196Z M600 93L552 110L508 153L468 158L397 185L600 192Z" fill="#433D98"/>
+<path d="M0 141L58 150L120 183L156 184L213 208L0 218Z M600 146L538 176L506 181L456 200L600 207Z" fill="#222574"/>
+<path d="M0 182L101 204L161 237L209 246L283 300H0Z M600 175L540 203L505 211L489 234L410 261L376 300H600Z" fill="#111B52"/>
+<g fill="none" stroke="#241851" stroke-width="1.8" stroke-linecap="round"><path d="M220 78q9 0 13 7q5-8 14-9M251 67q6 0 9 5q4-6 10-7M249 99q5 0 7 4q4-4 9-4"/></g>
+<path d="M317 185.0h56" stroke="#fff4ca" opacity="0.85" stroke-linecap="round" stroke-width="2"/>
+<path d="M331 189.5h40" stroke="#fff4ca" opacity="0.82" stroke-linecap="round" stroke-width="2"/>
+<path d="M328 194.0h46" stroke="#fff4ca" opacity="0.79" stroke-linecap="round" stroke-width="2"/>
+<path d="M331 198.5h20" stroke="#fff4ca" opacity="0.76" stroke-linecap="round" stroke-width="2"/>
+<path d="M300 203.0h80" stroke="#fff4ca" opacity="0.73" stroke-linecap="round" stroke-width="2"/>
+<path d="M340 207.5h28" stroke="#fff4ca" opacity="0.70" stroke-linecap="round" stroke-width="2"/>
+<path d="M325 212.0h56" stroke="#fff4ca" opacity="0.67" stroke-linecap="round" stroke-width="2"/>
+<path d="M330 216.5h28" stroke="#fff4ca" opacity="0.64" stroke-linecap="round" stroke-width="2"/>
+<path d="M319 221.0h42" stroke="#fff4ca" opacity="0.61" stroke-linecap="round" stroke-width="2"/>
+<path d="M331 225.5h12" stroke="#fff4ca" opacity="0.58" stroke-linecap="round" stroke-width="2"/>
+<path d="M336 230.0h30" stroke="#fff4ca" opacity="0.55" stroke-linecap="round" stroke-width="2"/>
+<path d="M317 234.5h30" stroke="#fff4ca" opacity="0.52" stroke-linecap="round" stroke-width="2"/>
+<path d="M336 239.0h20" stroke="#fff4ca" opacity="0.49" stroke-linecap="round" stroke-width="2"/>
+<path d="M346 243.5h12" stroke="#fff4ca" opacity="0.46" stroke-linecap="round" stroke-width="2"/>
+<path d="M339 248.0h28" stroke="#fff4ca" opacity="0.43" stroke-linecap="round" stroke-width="2"/>
+<path d="M326 252.5h22" stroke="#fff4ca" opacity="0.40" stroke-linecap="round" stroke-width="2"/>
+<path d="M333 257.0h24" stroke="#fff4ca" opacity="0.37" stroke-linecap="round" stroke-width="2"/>
+<path d="M331 261.5h30" stroke="#fff4ca" opacity="0.34" stroke-linecap="round" stroke-width="2"/>
+<path d="M342 266.0h20" stroke="#fff4ca" opacity="0.31" stroke-linecap="round" stroke-width="2"/>
+<path d="M327 270.5h20" stroke="#fff4ca" opacity="0.28" stroke-linecap="round" stroke-width="2"/>
+<path d="M345 275.0h14" stroke="#fff4ca" opacity="0.25" stroke-linecap="round" stroke-width="2"/>
+<path d="M337 279.5h20" stroke="#fff4ca" opacity="0.22" stroke-linecap="round" stroke-width="2"/>
+<path d="M329 284.0h12" stroke="#fff4ca" opacity="0.19" stroke-linecap="round" stroke-width="2"/>
+<path fill="#fff5e9" opacity=".62" d="M42 74l134-3 26 3-86 2zm326 12 163-5 22 4-94 3zm-45 7 89 2-128 2z"/>
+<path d="M0 236L51 241L125 270L161 275L220 300H0Z M600 227L535 243L481 271L451 300H600Z" fill="#08143A"/>
+<path d="M489 232l-16-4-11 2 17 6zm-194-30h17l-4 3h-11zM303 183v18h-10zm2 3 8 15h-8z" fill="#162053"/>
+</g>
+<radialGradient id="mist"><stop stop-color="#31DAC9" stop-opacity=".58"/><stop offset="1" stop-color="#4787FE" stop-opacity="0"/></radialGradient>
+<clipPath id="display"><rect width="600" height="300" rx="10"/></clipPath>
+<clipPath id="mobile"><rect width="600" height="300" rx="42"/></clipPath></defs>
+<g clip-path="url(#bounds)" font-family="Avenir Next, Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="1440" height="500" rx="0" fill="url(#night)" />
+<circle cx="1144" cy="179" r="599" fill="url(#mist)"/><path d="M160 540C1020 348 364 32 988 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M184 540C1028 348 383 32 1020 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M208 540C1036 348 402 32 1052 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M232 540C1044 348 421 32 1084 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M256 540C1052 348 440 32 1116 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M280 540C1060 348 459 32 1148 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M304 540C1068 348 478 32 1180 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M328 540C1076 348 497 32 1212 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M352 540C1084 348 516 32 1244 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M376 540C1092 348 535 32 1276 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M400 540C1100 348 554 32 1308 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M424 540C1108 348 573 32 1340 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M448 540C1116 348 592 32 1372 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M472 540C1124 348 611 32 1404 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<path d="M496 540C1132 348 630 32 1436 -56" fill="none" stroke="#8FA8FE" stroke-opacity=".09" stroke-width="1.4"/>
+<use xlink:href="#icon" transform="translate(56 56) scale(.122)"/>
+<text x="74" y="270" font-size="86" font-weight="700" text-anchor="start" fill="#F8FBFF" letter-spacing="-3">PhoneMirror</text>
+<text x="79" y="330" font-size="29" font-weight="500" text-anchor="start" fill="#D6E4FF" >Mirror iPhone and Android on Mac</text>
+<rect x="78" y="386" width="15" height="15" rx="7.5" fill="#60F3D9" />
+<text x="107" y="403" font-size="23" font-weight="600" text-anchor="start" fill="#89F8E5" >macOS 13+   /   Intel  +  Apple Silicon</text>
+<ellipse cx="1054" cy="449" rx="299" ry="17" fill="#020927" opacity=".24"/>
+<path d="M993 381H1127L1134 428L1167 441H953L986 428Z" fill="url(#silver)"/>
+<rect x="952" y="440" width="216" height="7" rx="3" fill="#9FB4CF"/>
+<rect x="729" y="50" width="662" height="348" rx="25" fill="#07122D" stroke="#B0CEF7" stroke-width="3"/>
+<use xlink:href="#view" transform="translate(745 66) scale(1.05)" clip-path="url(#display)"/>
+<path d="M1199 242l10 47 9-13 11 18 8-5-12-17 16-3z" fill="#111632" stroke="white" stroke-width="3" stroke-linejoin="round"/>
+<g transform="translate(614 293)">
+<rect x="-5" y="5" width="348" height="168" rx="31" fill="#050C26" opacity=".35"/>
+<rect width="348" height="168" rx="31" fill="#060D22" stroke="#C1DBF6" stroke-width="3"/>
+<use xlink:href="#view" transform="translate(9 9) scale(.55 .5)" clip-path="url(#mobile)"/>
+<rect x="17" y="57" width="13" height="53" rx="7" fill="#080E1B"/>
+<rect x="116" y="150" width="116" height="4" rx="2" fill="white"/>
+</g></g>
+</svg>

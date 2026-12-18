@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="576" viewBox="0 0 1280 576" role="img">
+<title>Landscape layout: movement on the left; camera, interaction, combat and character selection on the right. Right-click also works for Shift.</title>
+<defs><clipPath id="bounds"><rect width="1280" height="576" rx="28"/></clipPath>
+<linearGradient id="sky" x2="0" y2="1"><stop offset="0" stop-color="#142459"/><stop offset="0.45" stop-color="#347DA5"/><stop offset="0.69" stop-color="#B6E6DA"/><stop offset="1" stop-color="#5081A1"/></linearGradient>
+<linearGradient id="lake" x2="0" y2="1"><stop offset="0" stop-color="#4D94AB"/><stop offset="1" stop-color="#142752"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#C5FAFF" stop-opacity=".67"/><stop offset="1" stop-color="#9ADEFE" stop-opacity="0"/></radialGradient>
+<path id="tree" d="M-1 0v-12l-19 5 14-23-10 3 12-22-7 3L0-72 11-46 5-49 17-27 7-30 21-7 2-12V0Z"/>
+</defs>
+<g clip-path="url(#bounds)" font-family="Avenir Next, Inter, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="1280" height="576" rx="0" fill="url(#sky)" />
+<circle cx="457" cy="174" r="245" fill="url(#glow)" />
+<circle cx="457" cy="174" r="68" fill="#FFFAE4" />
+<circle cx="957" cy="113" r="1.6" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1096" cy="32" r="1.2" fill="#C9F8FF" opacity=".8"/>
+<circle cx="165" cy="38" r="1.7" fill="#C9F8FF" opacity=".8"/>
+<circle cx="443" cy="40" r="0.8" fill="#C9F8FF" opacity=".8"/>
+<circle cx="44" cy="54" r="0.6" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1045" cy="70" r="1.9" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1208" cy="75" r="1.3" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1034" cy="29" r="1.2" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1178" cy="123" r="0.7" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1105" cy="94" r="1.4" fill="#C9F8FF" opacity=".8"/>
+<circle cx="523" cy="78" r="0.8" fill="#C9F8FF" opacity=".8"/>
+<circle cx="466" cy="54" r="1.9" fill="#C9F8FF" opacity=".8"/>
+<circle cx="280" cy="155" r="0.9" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1167" cy="125" r="1.0" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1022" cy="62" r="1.0" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1168" cy="20" r="1.8" fill="#C9F8FF" opacity=".8"/>
+<circle cx="626" cy="133" r="0.9" fill="#C9F8FF" opacity=".8"/>
+<circle cx="927" cy="80" r="1.3" fill="#C9F8FF" opacity=".8"/>
+<circle cx="211" cy="54" r="1.9" fill="#C9F8FF" opacity=".8"/>
+<circle cx="322" cy="121" r="1.3" fill="#C9F8FF" opacity=".8"/>
+<circle cx="307" cy="69" r="0.7" fill="#C9F8FF" opacity=".8"/>
+<circle cx="262" cy="12" r="1.1" fill="#C9F8FF" opacity=".8"/>
+<circle cx="288" cy="50" r="1.0" fill="#C9F8FF" opacity=".8"/>
+<circle cx="985" cy="135" r="0.8" fill="#C9F8FF" opacity=".8"/>
+<circle cx="601" cy="158" r="1.8" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1250" cy="69" r="2.0" fill="#C9F8FF" opacity=".8"/>
+<circle cx="356" cy="71" r="0.9" fill="#C9F8FF" opacity=".8"/>
+<circle cx="602" cy="127" r="0.6" fill="#C9F8FF" opacity=".8"/>
+<circle cx="757" cy="83" r="1.9" fill="#C9F8FF" opacity=".8"/>
+<circle cx="747" cy="88" r="1.4" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1237" cy="52" r="1.8" fill="#C9F8FF" opacity=".8"/>
+<circle cx="971" cy="53" r="0.5" fill="#C9F8FF" opacity=".8"/>
+<circle cx="529" cy="49" r="1.7" fill="#C9F8FF" opacity=".8"/>
+<circle cx="1146" cy="142" r="0.7" fill="#C9F8FF" opacity=".8"/>
+<circle cx="611" cy="38" r="1.4" fill="#C9F8FF" opacity=".8"/>
+<circle cx="592" cy="103" r="0.6" fill="#C9F8FF" opacity=".8"/>
+<circle cx="43" cy="24" r="1.7" fill="#C9F8FF" opacity=".8"/>
+<circle cx="522" cy="85" r="0.9" fill="#C9F8FF" opacity=".8"/>
+<g fill="#E6FCFF" opacity=".62"><path d="M124 172l306-4 107 9-251 2zM401 205l166-4 72 6H393zM714 137l200-5 126 8-244 3Z"/></g>
+<path d="M0 206L195 236 263 175 324 226 384 195 512 280 653 207 719 232 812 166 873 210 924 178 1090 255 1164 191 1280 238V410H0Z" fill="#74B2C7"/>
+<path d="M0 183L158 263 192 238 238 277 310 230 428 318 468 297 513 313 606 253 640 261 794 115 946 277 991 240 1075 276 1203 165 1280 244V400H0Z" fill="#387CA5"/>
+<path d="M640 261L794 115 946 277 861 210 885 254 807 187 784 216 753 192 706 238 717 212Z M246 273L310 230 390 289 310 258 284 272 291 257Z M1132 227L1203 165 1280 244 1214 205 1198 219 1196 198Z" fill="#AEDEEA"/>
+<path d="M0 245L214 320 259 297 420 367 617 333 705 353 795 300 914 350 1093 273 1135 295 1280 237V410H0Z" fill="#275E87"/>
+<rect y="388" width="1280" height="188" fill="url(#lake)"/>
+<path d="M0 235L155 291 253 312 325 367 552 405 0 437Z M1280 223L1093 294 1013 338 885 362 797 402 1280 425Z" fill="#1A456C"/>
+<g fill="#143559"><path d="M0 299L192 366 305 409 403 424 474 448 0 460Z M1280 307L1176 341 1098 395 964 418 847 439 1280 477Z"/>
+<use xlink:href="#tree" transform="translate(32 329.8) scale(1.11)"/>
+<use xlink:href="#tree" transform="translate(76 342.1) scale(1.14)"/>
+<use xlink:href="#tree" transform="translate(117 353.6) scale(1.02)"/>
+<use xlink:href="#tree" transform="translate(162 366.2) scale(1.39)"/>
+<use xlink:href="#tree" transform="translate(198 376.2) scale(0.73)"/>
+<use xlink:href="#tree" transform="translate(236 386.9) scale(1.54)"/>
+<use xlink:href="#tree" transform="translate(270 396.4) scale(1.38)"/>
+<use xlink:href="#tree" transform="translate(317 409.6) scale(1.53)"/>
+<use xlink:href="#tree" transform="translate(358 421.0) scale(1.32)"/>
+<use xlink:href="#tree" transform="translate(967 408.4) scale(1.49)"/>
+<use xlink:href="#tree" transform="translate(1008 397.0) scale(1.34)"/>
+<use xlink:href="#tree" transform="translate(1039 388.3) scale(1.33)"/>
+<use xlink:href="#tree" transform="translate(1063 381.6) scale(0.76)"/>
+<use xlink:href="#tree" transform="translate(1096 372.3) scale(0.71)"/>
+<use xlink:href="#tree" transform="translate(1128 363.4) scale(1.31)"/>
+<use xlink:href="#tree" transform="translate(1160 354.4) scale(0.93)"/>
+<use xlink:href="#tree" transform="translate(1193 345.2) scale(0.84)"/>
+<use xlink:href="#tree" transform="translate(1244 330.9) scale(0.93)"/>
+<use xlink:href="#tree" transform="translate(1270 323.6) scale(1.65)"/>
+</g><path d="M0 361L233 426 361 482 444 461 546 469 660 521 812 564 923 480 1109 436 1280 347V576H0Z" fill="#091F40"/>
+<g fill="#0B2144"><path d="M404 394H489L481 398V448H412V398Z M409 363H484L478 370V389H415V370Z M428 341H465V366H428Z"/>
+<path d="M445 279l4 33Q466 334 503 331Q489 344 447 344Q406 344 390 331Q430 333 444 312Z M445 338q33 21 68 16Q492 377 448 368Q404 377 380 354Q417 360 445 338Z M445 371q40 21 78 11Q506 402 448 399Q395 404 369 382Q414 392 445 371Z"/>
+<path d="M308 473l68-34 90-5 109 25 62 25-201 11Z"/>
+<path d="M383 445v-25h126v31h-4v-26H387v20Z"/><path d="M437 347h6v7h-6zm14 0h6v7h-6zm-22 25h8v10h-8zm26 0h8v10h-8zm-18 33h20v30h-20zm-15 1h7v10h-7zm44 0h7v10h-7z" fill="#FFE0A0"/></g>
+<g fill="none" stroke="#67F0E2" stroke-width="2.5"><circle cx="189" cy="445" r="66" stroke-dasharray="6 5"/><path d="M184 364l5-7 5 7m-10 162 5 7 5-7m-85-86-7 5 7 5m161-10 7 5-7 5"/>
+<path d="M674 265h50m-43-7-7 7 7 7m137-7h44m-7-7 7 7-7 7M768 205v26m-7-20 7-7 7 7m-7 88v26m-7-7 7 7 7-7"/></g>
+<g transform="translate(189 445)"><title>stick</title>
+<rect x="-52.5" y="-21" width="105" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-52.5" y="-24" width="105" height="48" rx="15" fill="#70F9DB" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#0F2840" >WASD</text>
+</g>
+<g transform="translate(768 265)"><title>look</title>
+<rect x="-41.0" y="-21" width="82" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-41.0" y="-24" width="82" height="48" rx="15" fill="#70F9DB" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#0F2840" >Look</text>
+</g>
+<g transform="translate(1114 469)"><title>attack</title>
+<rect x="-36.5" y="-21" width="73" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-36.5" y="-24" width="73" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >LMB</text>
+</g>
+<g transform="translate(1201 513)"><title>dash</title>
+<rect x="-41.5" y="-21" width="83" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-41.5" y="-24" width="83" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >Shift</text>
+</g>
+<g transform="translate(1210 408)"><title>jump</title>
+<rect x="-38.0" y="-21" width="76" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-38.0" y="-24" width="76" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="20" font-weight="700" text-anchor="middle" fill="#FFFFFF" >Space</text>
+</g>
+<g transform="translate(1018 509)"><title>skill</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >E</text>
+</g>
+<g transform="translate(938 469)"><title>burst</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >Q</text>
+</g>
+<g transform="translate(888 328)"><title>interact</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >F</text>
+</g>
+<g transform="translate(1170 124)"><title>one</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >1</text>
+</g>
+<g transform="translate(1170 190)"><title>two</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >2</text>
+</g>
+<g transform="translate(1170 256)"><title>three</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >3</text>
+</g>
+<g transform="translate(1170 323)"><title>four</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >4</text>
+</g>
+<g transform="translate(125 78)"><title>map</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >M</text>
+</g>
+<g transform="translate(1120 39)"><title>bag</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >B</text>
+</g>
+<g transform="translate(1207 39)"><title>party</title>
+<rect x="-24.0" y="-21" width="48" height="48" rx="15" fill="#0A1736" opacity=".4"/>
+<rect x="-24.0" y="-24" width="48" height="48" rx="15" fill="#091839" stroke="#DCF5FF" stroke-width="2"/>
+<text x="0" y="9" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF" >C</text>
+</g>
+</g>
+</svg>

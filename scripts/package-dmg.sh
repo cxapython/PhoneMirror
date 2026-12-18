@@ -89,8 +89,8 @@ fi
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict --all-architectures "$app"
 /bin/ln -s /Applications "$stage/Applications"
-# The disk image cannot contain its own final checksum.
-/usr/bin/sed '/SHA-256：<code>/d' "$root/README.md" > "$stage/使用说明.md"
+# Omit the repository language switch and the disk image's own checksum.
+/usr/bin/sed -e '/href="README\.md"/d' -e '/SHA-256：<code>/d' "$root/README.zh-CN.md" > "$stage/使用说明.md"
 
 name="$product-$version-macos-universal.dmg"
 /usr/bin/hdiutil create -quiet -fs HFS+ -volname "$product" -srcfolder "$stage" -format UDZO "$out/$name" -ov
