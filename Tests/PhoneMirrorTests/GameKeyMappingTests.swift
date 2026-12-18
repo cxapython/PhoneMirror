@@ -28,6 +28,72 @@ final class GameKeyMappingTests: XCTestCase {
         }
     }
 
+    @MainActor func testIPhonePresetAndPerProfileVisibility() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let game = MirrorGameMode(defaults: defaults)
+        XCTAssertEqual(game.layout[.stick], CGPoint(x: 0.194, y: 0.765))
+        let sink = Capture()
+        game.attachInput(sink, size: CGSize(width: 2656, height: 1216))
+        let shortcuts: [(UInt16, CGPoint)] = [
+            (3, CGPoint(x: 0.645, y: 0.497)),  // F
+            (46, CGPoint(x: 0.156, y: 0.140)), // M
+            (11, CGPoint(x: 0.863, y: 0.055)), // B
+            (8, CGPoint(x: 0.906, y: 0.055))   // C
+        ]
+        for (code, point) in shortcuts {
+            XCTAssertTrue(game.handle(try Button.key(code).event(down: true)))
+            XCTAssertEqual(sink.last.compactMap { $0 }, [point])
+            XCTAssertTrue(game.handle(try Button.key(code).event(down: false)))
+            XCTAssertTrue(sink.last.compactMap { $0 }.isEmpty)
+        }
+        game.exit()
+        XCTAssertFalse(game.layout.isVisible(.four))
+        XCTAssertTrue(game.layout.isVisible(.three))
+        game.duplicate(as: "custom")
+        game.layout[.four] = CGPoint(x: 0.81, y: 0.32)
+        game.setVisible(true, for: .four)
+        let restored = MirrorGameMode(defaults: defaults)
+        XCTAssertTrue(restored.layout.isVisible(.four))
+        XCTAssertEqual(restored.layout[.four], CGPoint(x: 0.81, y: 0.32))
+        restored.select("原神")
+        XCTAssertFalse(restored.layout.isVisible(.four))
+        restored.useScope("android.example")
+        XCTAssertEqual(restored.layout, HIDGameLayout())
+    }
+
+    @MainActor func testCameraDirectionForIPhoneGenshinOnly() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let game = MirrorGameMode(defaults: defaults)
+        let sink = Capture()
+        let size = CGSize(width: 2656, height: 1216)
+        func check(direction: CGFloat) throws {
+            game.attachInput(sink, size: size)
+            defer { game.exit() }
+            let center = game.layout[.look]
+            for delta: Int64 in [12, -12] {
+                game.resetAfterRotation(size: size)
+                let event = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                                                 mouseCursorPosition: .zero, mouseButton: .left))
+                event.setIntegerValueField(.mouseEventDeltaX, value: delta)
+                event.setIntegerValueField(.mouseEventDeltaY, value: -delta)
+                XCTAssertTrue(game.handle(try XCTUnwrap(NSEvent(cgEvent: event))))
+                game.flushMotion()
+                let point = try XCTUnwrap(sink.last.compactMap { $0 }.first)
+                XCTAssertGreaterThan((point.x - center.x) * CGFloat(delta) * direction, 0)
+                XCTAssertLessThan((point.y - center.y) * CGFloat(delta) * direction, 0)
+            }
+        }
+        try check(direction: 1)
+        game.duplicate(as: "custom")
+        try check(direction: -1)
+        game.useScope("android.example")
+        try check(direction: -1)
+    }
+
     @MainActor func testIndependentGameProfilesAndEscapeRelease() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

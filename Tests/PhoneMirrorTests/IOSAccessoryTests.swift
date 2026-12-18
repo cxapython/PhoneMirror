@@ -1,4 +1,5 @@
 import AppKit
+import CoreMedia
 import XCTest
 @testable import MirrorCore
 @testable import PhoneMirror
@@ -55,6 +56,45 @@ final class IOSAccessoryTests: XCTestCase {
         XCTAssertEqual(keys.report(code: 13, type: .keyUp, flags: []), [])
         XCTAssertEqual(keys.report(code: 123, type: .keyDown, flags: .control), [80, 0xe0])
         XCTAssertNil(keys.report(code: 0xffff, type: .keyDown, flags: []))
+    }
+
+    @MainActor func testPanelOrientationBeforeInputAndAfterDisablingControl() async throws {
+        let tool = try sink(), hid = IOSHIDControl(), model = IOSMirrorModel(pendingRelease: nil)
+        try await hid.start(helper: tool, serial: "fixture") {}
+        let filter = IOSVideoFilter(IOSVideoSettings())
+        model.attachStream(hid, filter: filter)
+        let event = try XCTUnwrap(hid.onEvent)
+        var pixels: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 128, 256, kCVPixelFormatType_32BGRA, nil, &pixels), kCVReturnSuccess)
+        let panel = try MirrorPixelDecoder.displaySample(XCTUnwrap(pixels), time: .zero)
+        func display() throws {
+            let image = try XCTUnwrap(filter.process(panel)?.imageBuffer)
+            model.updateFrameSize(CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image)))
+        }
+        event(.orientation(.portLeft))
+        // A portrait frame already queued before the event must not erase the detected side.
+        model.updateFrameSize(CGSize(width: 128, height: 256))
+        try display()
+        XCTAssertEqual(model.frameSize, CGSize(width: 256, height: 128))
+        XCTAssertEqual(model.hidOrientation, .portLeft)
+        XCTAssertFalse(model.controlEnabled)
+        let device = Device(platform: .ios, serial: "fixture", name: "fixture", model: nil,
+                            systemVersion: nil, connection: .connected, hint: nil)
+        model.setControl(true, for: device, scanner: DeviceScanner())
+        XCTAssertEqual(hid.orientation, .portLeft)
+        event(.orientation(.portRight))
+        XCTAssertEqual(hid.orientation, .portRight)
+        model.setControl(false, for: device, scanner: DeviceScanner())
+        event(.orientation(nil))
+        try display()
+        XCTAssertEqual(model.hidOrientation, .portRight)
+        event(.orientation(.portrait))
+        try display()
+        XCTAssertEqual(model.hidOrientation, .portrait)
+        XCTAssertEqual(model.frameSize, CGSize(width: 128, height: 256))
+        await model.stop(ending: false)?.value
+        event(.orientation(.portLeft))
+        XCTAssertNil(model.detected)
     }
 
     @MainActor func testSameSizeHalfTurnLiftsOldTouchesAndRespectsOverride() async throws {

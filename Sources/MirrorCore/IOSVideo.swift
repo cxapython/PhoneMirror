@@ -22,22 +22,35 @@ public final class IOSVideoFilter: @unchecked Sendable {
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
     private var last: TimeInterval = -1
     private var previous = CGSize.zero
+    private var previousRotation = IOSHIDOrientation.portrait
+    private let rotationLock = NSLock()
+    private var rotation = IOSHIDOrientation.portrait
     public init(_ settings: IOSVideoSettings) { self.settings = settings }
+
+    /// CoreDevice may encode the physical panel in portrait even for landscape apps.
+    /// Orientation events arrive on the main actor, not the video decode queue.
+    public func setPanelOrientation(_ orientation: IOSHIDOrientation) {
+        rotationLock.withLock { rotation = orientation }
+    }
 
     public func process(_ sample: CMSampleBuffer, time: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> CMSampleBuffer? {
         guard let input = sample.imageBuffer else { throw MirrorError.decode }
-        let w = CVPixelBufferGetWidth(input), h = CVPixelBufferGetHeight(input)
+        let rawWidth = CVPixelBufferGetWidth(input), rawHeight = CVPixelBufferGetHeight(input)
+        let direction = rawWidth < rawHeight ? rotationLock.withLock { rotation } : .portrait
+        let (w, h) = direction == .portrait ? (rawWidth, rawHeight) : (rawHeight, rawWidth)
         let size = CGSize(width: w, height: h)
         let fps = settings.frameRate
-        if previous == size && fps > 0 && time - last < 1 / Double(fps) - 0.001 { return nil }
-        last = time; previous = size
+        if previous == size && previousRotation == direction && fps > 0 && time - last < 1 / Double(fps) - 0.001 { return nil }
+        last = time; previous = size; previousRotation = direction
         let (width, height) = settings.dimensions(w, h)
-        guard width != w || height != h else { return sample }
+        guard direction != .portrait || width != w || height != h else { return sample }
         var dest: CVPixelBuffer?
         let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String:Any]] as CFDictionary
         guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attrs, &dest) == kCVReturnSuccess, let dest else { throw MirrorError.decode }
         let filter = CGAffineTransform(scaleX: CGFloat(width) / CGFloat(w), y: CGFloat(height) / CGFloat(h))
-        context.render(CIImage(cvPixelBuffer: input).transformed(by: filter), to: dest)
+        var image = CIImage(cvPixelBuffer: input)
+        if direction != .portrait { image = image.oriented(direction == .portRight ? .left : .right) }
+        context.render(image.transformed(by: filter), to: dest)
         return try MirrorPixelDecoder.displaySample(dest, time: sample.presentationTimeStamp)
     }
 }

@@ -60,6 +60,41 @@ final class IOSFeaturesTests: XCTestCase {
         XCTAssertEqual(CVPixelBufferGetWidth(b), 320); XCTAssertEqual(CVPixelBufferGetHeight(b), 180)
     }
 
+    func testPhysicalPanelRotationMatchesDigitizerAndBypassesFrameLimit() throws {
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 64, 128, kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)
+        let raw = try XCTUnwrap(buffer)
+        // Left half white, right half black: rotating in opposite directions must swap top/bottom.
+        CVPixelBufferLockBaseAddress(raw, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(raw))
+        for y in 0..<128 {
+            let row = base.advanced(by: y * CVPixelBufferGetBytesPerRow(raw)).assumingMemoryBound(to: UInt32.self)
+            for x in 0..<64 { row[x] = x < 32 ? 0xffffffff : 0xff000000 }
+        }
+        CVPixelBufferUnlockBaseAddress(raw, [])
+        let sample = try MirrorPixelDecoder.displaySample(raw, time: .zero)
+        var settings = IOSVideoSettings(); settings.fps = 1
+        let filter = IOSVideoFilter(settings)
+        for (time, direction) in [IOSHIDOrientation.portRight, .portLeft].enumerated() {
+            filter.setPanelOrientation(direction)
+            let frame = try XCTUnwrap(filter.process(sample, time: Double(time) / 100))
+            let output = try XCTUnwrap(frame.imageBuffer)
+            XCTAssertEqual(CVPixelBufferGetWidth(output), 128)
+            XCTAssertEqual(CVPixelBufferGetHeight(output), 64)
+            CVPixelBufferLockBaseAddress(output, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(output, .readOnly) }
+            let pixels = try XCTUnwrap(CVPixelBufferGetBaseAddress(output))
+            for y in [8, 56] {
+                let point = direction.digitizerPoint(CGPoint(x: 0.5, y: CGFloat(y) / 64))
+                let blue = pixels.load(fromByteOffset: y * CVPixelBufferGetBytesPerRow(output) + 64 * 4, as: UInt8.self)
+                XCTAssertEqual(blue > 127, point.x < 0.5)
+            }
+            if direction == .portLeft { XCTAssertTrue(try filter.process(frame, time: 2) === frame) }
+        }
+        filter.setPanelOrientation(.portrait)
+        XCTAssertTrue(try filter.process(sample, time: 2.01) === sample)
+    }
+
     func testVideoReaderRejectsBadLengthsAndIncompleteFrames() throws {
         let pipe = Pipe(), handle = pipe.fileHandleForReading
         try pipe.fileHandleForWriting.write(contentsOf: Data([1, 2, 3]))

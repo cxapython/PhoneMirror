@@ -254,9 +254,15 @@ impl Keyboard {
         }
         let service = self.ensure(hid).await?;
         if let Some(key) = shortcut {
-            let chord = [KeyboardUsage::new(0xe3)?, KeyboardUsage::new(key.into())?];
-            hid.set_main_keyboard_usages(service, chord).await?;
-            sleep(Duration::from_millis(40)).await;
+            // iOS can interpret a simultaneous Command + key report as plain typing.
+            let command = KeyboardUsage::new(0xe3)?;
+            let key = KeyboardUsage::new(key.into())?;
+            hid.set_main_keyboard_usages(service, [command]).await?;
+            sleep(Duration::from_millis(125)).await;
+            hid.set_main_keyboard_usages(service, [command, key]).await?;
+            sleep(Duration::from_millis(125)).await;
+            hid.set_main_keyboard_usages(service, [command]).await?;
+            sleep(Duration::from_millis(125)).await;
             hid.set_main_keyboard_usages(service, []).await?;
         } else {
             hid.set_main_keyboard_usages(service, pressed).await?;

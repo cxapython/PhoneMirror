@@ -56,6 +56,7 @@ final class IOSMirrorModel: ObservableObject {
     private var deviceID: Device.ID?
     private static let playingWindows = NSHashTable<IOSMirrorModel>.weakObjects()
     private var streaming: IOSHIDControl?
+    private var panelFilter: IOSVideoFilter?
     private var firstFrameTimeout: Task<Void, Never>?
     private(set) var wireless = false
     @Published private(set) var settings = IOSVideoSettings()
@@ -101,14 +102,25 @@ final class IOSMirrorModel: ObservableObject {
         landscapeMode.resolve(frame: frameSize ?? .zero, detected: lastLandscape)
     }
     var automaticTitle: String {
-        guard controlEnabled else { return "自动识别" }
+        guard controlEnabled || panelFilter != nil else { return "自动识别" }
         switch detected {
         case .portRight: return "自动 · 朝右"
         case .portLeft: return "自动 · 朝左"
-        default: return lastLandscape == .portLeft ? "自动 · 暂用左" : "自动 · 暂用右"
+        default:
+            if hidOrientation == .portrait { return "自动识别" }
+            return lastLandscape == .portLeft ? "自动 · 暂用左" : "自动 · 暂用右"
         }
     }
     private func applyOrientation() {
+        if let panelFilter {
+            let direction: IOSHIDOrientation
+            switch landscapeMode {
+            case .automatic: direction = lastLandscape ?? .portrait
+            case .left: direction = .portLeft
+            case .right: direction = .portRight
+            }
+            panelFilter.setPanelOrientation(detected == .portrait ? .portrait : direction)
+        }
         guard let hid, let frameSize, hid.orientation != hidOrientation else { return }
         hid.orientation = hidOrientation
         game.resetAfterRotation(size: frameSize)
@@ -260,7 +272,7 @@ final class IOSMirrorModel: ObservableObject {
                         try await controller.mirrorUSB(device, settings: self.settings, video: callback, onExit: ended)
                     }
                     guard self.revision == expected else { await controller.disconnect(); return }
-                    self.streaming = controller
+                    self.attachStream(controller, filter: filter)
                     self.firstFrameTimeout = Task { [weak self] in
                         try? await Task.sleep(for: .seconds(10))
                         guard !Task.isCancelled, let self, self.revision == expected, self.frameSize == nil else { return }
@@ -293,7 +305,7 @@ final class IOSMirrorModel: ObservableObject {
     func updateFrameSize(_ size: CGSize) {
         if frameSize == nil { Self.playingWindows.add(self) }
         if frameSize != size {
-            if size.width <= size.height { lastLandscape = nil; detected = nil }
+            if panelFilter == nil && size.width <= size.height { lastLandscape = nil; detected = nil }
             // Release any held fingers before changing the picture geometry. Keep
             // the USB session alive so rotating into a game needs no reconnect.
             game.exit()
@@ -320,6 +332,7 @@ final class IOSMirrorModel: ObservableObject {
         let remote = streaming
         let attached = remote != nil && remote === hid
         streaming = nil
+        panelFilter = nil
         let pending = stopControl()
         let opening = attempt
         revision += 1
@@ -388,7 +401,7 @@ final class IOSMirrorModel: ObservableObject {
             if enabled { attachHID(streaming) }
             else {
                 if dimmed || changingBrightness { _ = streaming.setDimmed(false) }
-                streaming.cancelInput(); endTyping(); streaming.endKeyboard(); streaming.onEvent = nil
+                streaming.cancelInput(); endTyping(); streaming.endKeyboard()
                 hid = nil; _ = stopControl()
             }
             return
@@ -454,6 +467,21 @@ final class IOSMirrorModel: ObservableObject {
         }
     }
 
+    // The stream needs interface orientation even while input is disabled.
+    func attachStream(_ controller: IOSHIDControl, filter: IOSVideoFilter) {
+        streaming = controller
+        panelFilter = filter
+        observe(controller)
+    }
+
+    private func observe(_ controller: IOSHIDControl) {
+        controller.onEvent = { [weak self, weak controller] event in
+            guard let self, let controller else { return }
+            if self.hid === controller { self.receive(event) }
+            else if self.streaming === controller, case .orientation = event { self.receive(event) }
+        }
+    }
+
     func attachHID(_ controller: IOSHIDControl) {
         hid = controller
         controller.orientation = hidOrientation
@@ -468,10 +496,7 @@ final class IOSMirrorModel: ObservableObject {
             self.keyboard = IOSKeyboard()
             return hid.selectAll()
         })
-        controller.onEvent = { [weak self, weak controller] event in
-            guard let self, let controller, self.hid === controller else { return }
-            self.receive(event)
-        }
+        if controller !== streaming { observe(controller) }
         controlEnabled = true
     }
 
@@ -536,8 +561,7 @@ final class IOSMirrorModel: ObservableObject {
         game.exit()
         endTyping()
         clipboard.disconnect()
-        detected = nil
-        lastLandscape = nil
+        if streaming == nil { detected = nil; lastLandscape = nil }
         dimmed = false
         changingBrightness = false
         copying = false
@@ -890,7 +914,7 @@ private struct IOSMirrorView: View {
             .accessibilityLabel(model.dimmed ? "调亮手机" : "调暗手机")
             .help(model.dimmed ? "调亮 iPhone 四档（⌥D），不恢复精确原值" : "调暗 iPhone（⌥D），不改变 Mac 画面亮度")
         }
-        if model.useHID, model.hidOrientation != .portrait {
+        if model.useHID, model.hidOrientation != .portrait || (model.coreVideo && model.detected == nil) {
             Picker("横屏方向", selection: $model.landscapeMode) {
                 Text(model.automaticTitle).tag(IOSLandscapeMode.automatic)
                 Text("充电口朝右").tag(IOSLandscapeMode.right)
@@ -899,7 +923,7 @@ private struct IOSMirrorView: View {
             .labelsHidden().frame(width: 116)
             .accessibilityIdentifier("hidLandscapeDirection")
             .help("自动跟随 iPhone 界面方向。未识别时沿用上次横屏方向，首次默认朝右，也可手动选择。")
-            if model.controlEnabled {
+            if model.controlEnabled, model.hidOrientation != .portrait {
                 Button("游戏模式") { model.editGame() }
                     .help("编辑游戏键位，按 Esc 退出游戏模式")
                     .accessibilityIdentifier("hidGameEditor")

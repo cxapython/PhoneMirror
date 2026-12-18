@@ -50,7 +50,17 @@ public struct HIDGameLayout: Codable, Equatable, Sendable {
     public var sensitivity: CGFloat = 1
     public var stickRadius: CGFloat = 0.115 // fraction of the picture height
     private var positions: [String: CGPoint] = [:]
+    // Absent in existing saved layouts. Hiding a key never discards its position.
+    private var hidden: Set<Target>?
     public init() {}
+
+    public func isVisible(_ target: Target) -> Bool { hidden?.contains(target) != true }
+
+    public mutating func setVisible(_ visible: Bool, for target: Target) {
+        var keys = hidden ?? []
+        if visible { keys.remove(target) } else { keys.insert(target) }
+        hidden = keys.isEmpty ? nil : keys
+    }
 
     public subscript(_ target: Target) -> CGPoint {
         get { positions[target.rawValue] ?? target.initial }
@@ -109,6 +119,7 @@ public struct HIDGameInput {
     }
 
     public mutating func key(_ key: Key, down: Bool) -> [Frame] {
+        guard layout.isVisible(key.action ?? .stick) else { return [] }
         guard down != held.contains(key) else { return [] }
         if down { held.insert(key) } else { held.remove(key) }
         let old = points
@@ -138,6 +149,7 @@ public struct HIDGameInput {
     /// Mouse motion is coalesced by the window. Re-anchor long swipes so a turn
     /// can continue across the screen edge without releasing movement or actions.
     public mutating func look(dx: CGFloat, dy: CGFloat) -> [Frame] {
+        guard layout.isVisible(.look) else { return [] }
         guard dx.isFinite, dy.isFinite, dx != 0 || dy != 0, !fingers.contains(.zoomLeft) else { return [] }
         let camera = Finger.target(.look)
         let center = layout[.look]
@@ -161,6 +173,7 @@ public struct HIDGameInput {
     }
 
     public mutating func zoom(_ delta: CGFloat) -> [Frame] {
+        guard layout.isVisible(.look) else { return [] }
         guard delta.isFinite, delta != 0 else { return [] }
         var frames = [Frame]()
         if !fingers.contains(.zoomLeft) {

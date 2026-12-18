@@ -47,11 +47,37 @@ final class MirrorGameMode: ObservableObject {
         load(defaults.string(forKey: lastKey) ?? "原神")
     }
 
+    // The iPhone HUD is inset from the screen edges. Leave saved profiles intact.
+    var defaultLayout: HIDGameLayout {
+        var preset = HIDGameLayout()
+        guard scope == "hid" else { return preset }
+        preset[.stick] = CGPoint(x: 0.194, y: 0.765)
+        preset[.jump] = CGPoint(x: 0.855, y: 0.660)
+        preset[.attack] = CGPoint(x: 0.785, y: 0.757)
+        preset[.dash] = CGPoint(x: 0.855, y: 0.864)
+        preset[.skill] = CGPoint(x: 0.703, y: 0.864)
+        preset[.burst] = CGPoint(x: 0.632, y: 0.892)
+        preset[.interact] = CGPoint(x: 0.645, y: 0.497)
+        preset[.one] = CGPoint(x: 0.885, y: 0.218)
+        preset[.two] = CGPoint(x: 0.885, y: 0.323)
+        preset[.three] = CGPoint(x: 0.885, y: 0.430)
+        preset[.map] = CGPoint(x: 0.156, y: 0.140)
+        preset[.bag] = CGPoint(x: 0.863, y: 0.055)
+        preset[.party] = CGPoint(x: 0.906, y: 0.055)
+        preset.setVisible(false, for: .four)
+        return preset
+    }
+
     private func load(_ name: String) {
         names = Set(profiles.keys).union(["原神"]).sorted()
         profile = names.contains(name) ? name : "原神"
-        layout = profiles[profile].flatMap { try? JSONDecoder().decode(HIDGameLayout.self, from: $0) } ?? HIDGameLayout()
+        layout = profiles[profile].flatMap { try? JSONDecoder().decode(HIDGameLayout.self, from: $0) } ?? defaultLayout
         message = nil
+    }
+
+    func setVisible(_ visible: Bool, for target: HIDGameLayout.Target) {
+        layout.setVisible(visible, for: target)
+        save()
     }
 
     func save() {
@@ -149,13 +175,16 @@ final class MirrorGameMode: ObservableObject {
         }
     }
 
-    private func flushMotion() {
+    func flushMotion() {
         var frames = [HIDGameInput.Frame]()
         if scroll != 0 {
             frames = input?.zoom(scroll) ?? []
             liftAt = .now + .milliseconds(150)
         } else if delta != .zero {
-            frames = input?.look(dx: delta.x, dy: delta.y) ?? []
+            // On iPhone, Genshin turns the camera in the direction of the swipe.
+            // The generic gesture instead drags the scene opposite to the mouse.
+            let direction: CGFloat = scope == "hid" && profile == "原神" ? -1 : 1
+            frames = input?.look(dx: delta.x * direction, dy: delta.y * direction) ?? []
             if !frames.isEmpty { liftAt = .now + .milliseconds(95) }
         }
         if let deadline = liftAt, ContinuousClock.now >= deadline {
@@ -221,11 +250,13 @@ struct GameLayoutOverlay: View {
             let rect = AVMakeRect(aspectRatio: picture, insideRect: CGRect(origin: .zero, size: proxy.size))
             let radius = game.layout.stickRadius * rect.height
             let stick = game.layout[.stick]
-            Circle().stroke(.cyan.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                .frame(width: radius * 2, height: radius * 2)
-                .position(x: rect.minX + stick.x * rect.width, y: rect.minY + stick.y * rect.height)
-                .allowsHitTesting(false)
-            ForEach(HIDGameLayout.Target.allCases, id: \.self) { target in
+            if game.layout.isVisible(.stick) {
+                Circle().stroke(.cyan.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    .frame(width: radius * 2, height: radius * 2)
+                    .position(x: rect.minX + stick.x * rect.width, y: rect.minY + stick.y * rect.height)
+                    .allowsHitTesting(false)
+            }
+            ForEach(HIDGameLayout.Target.allCases.filter(game.layout.isVisible), id: \.self) { target in
                 let p = game.layout[target]
                 let tint: Color = (target == .stick || target == .look) ? .cyan : .white
                 let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -243,6 +274,9 @@ struct GameLayoutOverlay: View {
                                                           y: (drag.location.y - rect.minY) / rect.height)
                         }
                         .onEnded { _ in moving = nil; game.save() })
+                    .contextMenu {
+                        Button("隐藏「\(target.label)」") { game.setVisible(false, for: target) }
+                    }
                     .position(x: rect.minX + rect.width * p.x, y: rect.minY + rect.height * p.y)
                     .zIndex(moving == target ? 1 : 0)
             }
@@ -274,7 +308,14 @@ struct GameEditorBar: View {
                 Button("重置") { resetting = true }
             }
             HStack {
-                Text(game.message ?? "拖动键位对准按钮，视角放在空白处。按 Esc 释放鼠标。")
+                Menu {
+                    ForEach(HIDGameLayout.Target.allCases, id: \.self) { target in
+                        Toggle(target.label, isOn: Binding(get: { game.layout.isVisible(target) },
+                                                           set: { game.setVisible($0, for: target) }))
+                    }
+                } label: { Label("显示键位", systemImage: "eye") }
+                .fixedSize().help("取消勾选可隐藏并停用键位，重新勾选恢复原位置。")
+                Text(game.message ?? "拖动对齐，右键隐藏。Esc 释放鼠标。")
                     .foregroundStyle(.secondary).font(.caption)
                 Spacer()
                 Button("保存并关闭") { game.exit() }
@@ -290,7 +331,7 @@ struct GameEditorBar: View {
         }
         .alert("重置「\(game.profile)」的键位和灵敏度？", isPresented: $resetting) {
             Button("取消", role: .cancel) {}
-            Button("重置", role: .destructive) { game.layout = HIDGameLayout(); game.save() }
+            Button("重置", role: .destructive) { game.layout = game.defaultLayout; game.save() }
         }
     }
 }

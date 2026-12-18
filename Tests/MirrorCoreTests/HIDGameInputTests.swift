@@ -5,6 +5,29 @@ final class HIDGameInputTests: XCTestCase {
     private let picture = CGSize(width: 2000, height: 1000)
     private let layout = HIDGameLayout()
 
+    func testHiddenBindingsPreserveLegacyLayoutAndNeverSendTouches() throws {
+        let old = Data(#"{"positions":{"four":[0.72,0.31]},"stickRadius":0.12,"sensitivity":1}"#.utf8)
+        var custom = try JSONDecoder().decode(HIDGameLayout.self, from: old)
+        XCTAssertTrue(custom.isVisible(.four))
+        for target in [HIDGameLayout.Target.four, .look, .stick, .dash] {
+            custom.setVisible(false, for: target)
+        }
+        var restored = try JSONDecoder().decode(HIDGameLayout.self, from: JSONEncoder().encode(custom))
+        var game = HIDGameInput(layout: restored, picture: picture)
+        let attack = game.key(.leftMouse, down: true).last
+        for key in [HIDGameInput.Key.four, .w, .shift, .rightMouse] {
+            XCTAssertTrue(game.key(key, down: true).isEmpty)
+            XCTAssertTrue(game.key(key, down: false).isEmpty)
+        }
+        XCTAssertTrue(game.zoom(1).isEmpty)
+        XCTAssertTrue(game.look(dx: 20, dy: 10).isEmpty)
+        XCTAssertNotNil(attack)
+        XCTAssertEqual(game.key(.leftMouse, down: false).last, Array(repeating: nil, count: 5))
+        restored.setVisible(true, for: .four)
+        game = HIDGameInput(layout: restored, picture: picture)
+        XCTAssertEqual(game.key(.four, down: true).last?[0], CGPoint(x: 0.72, y: 0.31))
+    }
+
     func testStickStartsAtCenterDiagonalIsNormalizedAndOppositesCancel() throws {
         var game = HIDGameInput(layout: layout, picture: picture)
         let center = layout[.stick]
