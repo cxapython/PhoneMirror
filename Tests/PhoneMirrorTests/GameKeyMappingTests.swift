@@ -63,7 +63,7 @@ final class GameKeyMappingTests: XCTestCase {
         XCTAssertEqual(restored.layout, HIDGameLayout())
     }
 
-    @MainActor func testCameraDirectionForIPhoneGenshinOnly() throws {
+    @MainActor func testCameraDirectionFollowsScriptWhenCopiedAndReloaded() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -89,6 +89,11 @@ final class GameKeyMappingTests: XCTestCase {
         }
         try check(direction: 1)
         game.duplicate(as: "custom")
+        try check(direction: 1)
+        game.layout.swipeFollowsMouse = false
+        game.select("原神")
+        try check(direction: 1)
+        game.select("custom")
         try check(direction: -1)
         game.useScope("android.example")
         try check(direction: -1)

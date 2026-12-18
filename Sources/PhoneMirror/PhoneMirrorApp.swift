@@ -76,11 +76,11 @@ struct PhoneMirrorApp: App {
     private var model: DeviceModel { appDelegate.model }
 
     var body: some Scene {
-        Window("PhoneMirror · 本机投屏", id: "devices") {
+        Window("PhoneMirror", id: "devices") {
             DeviceWindow(model: model, mirrors: appDelegate.mirrors)
                 .frame(minWidth: 760, minHeight: 470)
         }
-        .defaultSize(width: 900, height: 520)
+        .defaultSize(width: 920, height: 560)
         .commands {
             CommandGroup(replacing: .appTermination) {
                 Button("退出 PhoneMirror") { appDelegate.requestQuit() }

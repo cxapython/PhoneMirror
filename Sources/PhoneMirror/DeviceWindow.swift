@@ -11,6 +11,10 @@ private enum DeviceFilter: String, CaseIterable, Identifiable {
     }
 }
 
+private extension Device {
+    var systemLabel: String { platform.rawValue + (systemVersion.map { " \($0)" } ?? "") }
+}
+
 struct DeviceWindow: View {
     @ObservedObject var model: DeviceModel
     @State private var filter: DeviceFilter = .all
@@ -29,6 +33,7 @@ struct DeviceWindow: View {
     @State private var screenshotDevice: Device?
     @State private var hierarchyDevice: Device?
     @State private var logsDevice: Device?
+    @State private var showPhoneOptions = false
     @State private var showNativePhone = false
     @State private var showPhoneWiFi = false
     @State private var showAirPlay = false
@@ -49,11 +54,9 @@ struct DeviceWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
             HSplitView {
-                catalog.frame(minWidth: 450, idealWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
-                detail.frame(minWidth: 260, idealWidth: 340, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                catalog.frame(minWidth: 244, idealWidth: 266, maxWidth: 320, maxHeight: .infinity)
+                detail.frame(minWidth: 480, idealWidth: 670, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             Divider()
             footer
@@ -65,9 +68,9 @@ struct DeviceWindow: View {
                 Button { model.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     .disabled(model.scanning)
                     .help("刷新设备（⌘R）")
-                Button { showSettings = true } label: { Label("设置", systemImage: "slider.horizontal.3") }
+                Button { showSettings = true } label: { Label("设置", systemImage: "gearshape") }
                     .help("登录时启动")
-                Button { showTools = true } label: { Label("设备工具", systemImage: "gearshape") }
+                Button { showTools = true } label: { Label("设备工具", systemImage: "wrench.and.screwdriver") }
                     .help("查看或指定设备工具路径")
             }
         }
@@ -119,61 +122,32 @@ struct DeviceWindow: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "iphone.radiowaves.left.and.right")
-                .font(.system(size: 22, weight: .semibold))
-                .frame(width: 46, height: 46)
-                .foregroundStyle(Color.accentColor)
-                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("本机投屏").font(.title2.bold())
-                Text("Android 与 iPhone · 双击设备打开").font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button { connectionDevice = selected; showConnect = true } label: { Label("连接 Android", systemImage: "wifi") }
-                .help("ADB 安装、扫码、六位码和 USB 切换 Wi-Fi")
-            Button { showAirPlay = true } label: { Label("AirPlay", systemImage: "airplayvideo") }
-                .help("iPhone 无线投屏到这台 Mac")
-            Menu("连接 iPhone") {
-                Button("iPhone 直连…") { showNativePhone = true }
-                Button("Wi-Fi 投屏与控制…") { showPhoneWiFi = true }
-            }.fixedSize()
-            Button {
-                if let selected { mirrors.show(selected, using: model) }
-            } label: { Label("本机投屏", systemImage: "display") }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-                .disabled(selected?.connection != .connected)
-        }
-        .padding(.horizontal, 20).padding(.vertical, 16)
+    private func connectAndroid() {
+        connectionDevice = selected
+        showConnect = true
     }
 
     private var catalog: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("我的设备").font(.title3.bold())
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索名称或序列号", text: $query).textFieldStyle(.plain)
+                        .accessibilityLabel("搜索名称或序列号")
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清空搜索")
+                    }
+                }
+                .padding(.horizontal, 9).frame(height: 30)
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
                 Picker("设备平台", selection: $filter) {
                     ForEach(DeviceFilter.allCases) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                TextField("搜索名称或序列号", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("搜索名称或序列号")
+                .pickerStyle(.segmented).labelsHidden()
             }
-            .padding(.horizontal, 14).padding(.vertical, 12)
-
-            if !missingTools.isEmpty {
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                    Text(missingTools.map { "\($0.platform.rawValue)：\($0.failure ?? "")" }.joined(separator: "；"))
-                        .font(.caption).lineLimit(2)
-                    Spacer()
-                    Button("查看工具") { showTools = true }.controlSize(.small)
-                }
-                .padding(.vertical, 8).padding(.horizontal, 10)
-                .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-                .padding(.horizontal, 14).padding(.bottom, 8)
-            }
+            .padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 10)
 
             if filteredDevices.isEmpty {
                 VStack(spacing: 8) {
@@ -181,21 +155,29 @@ struct DeviceWindow: View {
                         ProgressView().controlSize(.small)
                         Text("正在扫描设备…")
                     } else {
-                        Image(systemName: "cable.connector").font(.system(size: 28)).foregroundStyle(.secondary)
-                        Text(devices.isEmpty ? "没有检测到设备" : "没有符合条件的设备").font(.headline)
-                        Text(devices.isEmpty ? "连接并解锁手机，完成 USB 调试或信任授权后刷新。" : "试试更换平台或清空搜索条件。")
-                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Text(devices.isEmpty ? "未发现设备" : "没有符合条件的设备")
+                        if !devices.isEmpty {
+                            Button("清除筛选") { filter = .all; query = "" }.buttonStyle(.link)
+                        }
                     }
                 }
-                .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Table(filteredDevices, selection: $selection) {
-                    TableColumn("设备") { device in
-                        Label(device.name, systemImage: "iphone")
-                    }.width(min: 130, ideal: 200)
-                    TableColumn("平台") { Text($0.platform.rawValue) }.width(min: 62, ideal: 74)
-                    TableColumn("状态") { ConnectionLabel(connection: $0.connection) }.width(min: 80, ideal: 105)
+                List(filteredDevices, selection: $selection) { device in
+                    HStack(spacing: 12) {
+                        DeviceArtwork(platform: device.platform, height: 36)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(device.name).font(.body.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                            Text(device.systemLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        ConnectionLabel(connection: device.connection)
+                            .font(.caption).foregroundStyle(.secondary).fixedSize()
+                    }
+                    .padding(.horizontal, 5).padding(.vertical, 5)
+                    .contentShape(Rectangle()).help("\(device.name) · \(device.serial)")
                 }
+                .listStyle(.sidebar).scrollContentBackground(.hidden)
                 .contextMenu(forSelectionType: Device.ID.self) { ids in
                     if let device = filteredDevices.first(where: { ids.contains($0.id) && $0.connection == .connected }) {
                         Button("本机投屏") { mirrors.show(device, using: model) }
@@ -205,104 +187,226 @@ struct DeviceWindow: View {
                 }
                 .accessibilityLabel("设备列表")
             }
+
+            VStack(spacing: 2) {
+                Divider().padding(.horizontal, 6).padding(.bottom, 7)
+                Button { showPhoneOptions = true } label: { connectionRow("连接 iPhone", icon: "iphone.gen3") }
+                    .popover(isPresented: $showPhoneOptions, arrowEdge: .trailing) {
+                        VStack(spacing: 2) {
+                            Button {
+                                showPhoneOptions = false
+                                showNativePhone = true
+                            } label: { connectionRow("iPhone 直连…", icon: "cable.connector") }
+                            Button {
+                                showPhoneOptions = false
+                                showPhoneWiFi = true
+                            } label: { connectionRow("Wi-Fi 投屏与控制…", icon: "wifi") }
+                        }.frame(width: 202).padding(6).buttonStyle(DeviceActionStyle())
+                    }
+                Button(action: connectAndroid) { connectionRow("连接 Android", icon: "smartphone") }
+                    .help("ADB 安装、扫码、六位码和 USB 切换 Wi-Fi")
+                Button { showAirPlay = true } label: { connectionRow("AirPlay", icon: "airplayvideo") }
+                    .help("iPhone 无线投屏到这台 Mac")
+            }
+            .buttonStyle(DeviceActionStyle()).padding(.horizontal, 11).padding(.bottom, 10)
         }
     }
 
+    private func connectionRow(_ title: String, icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary).frame(width: 20)
+            Text(title).foregroundStyle(.primary)
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 10).frame(height: 33).contentShape(Rectangle())
+    }
+
     private var detail: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("设备详情").font(.headline)
-                if let device = selected {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(device.name).font(.title2.bold()).textSelection(.enabled)
-                            if device.connection == .connected {
-                                Button {
-                                    nickname = model.history.first { $0.id == device.id }?.nickname ?? ""
-                                    editingName = device
-                                } label: { Image(systemName: "pencil") }.buttonStyle(.borderless).help("设置昵称")
-                            }
-                        }
-                        ConnectionLabel(connection: device.connection)
-                    }
-                    Divider()
-                    field("平台", device.platform.rawValue)
-                    if let model = device.model { field("型号", model) }
-                    if let version = device.systemVersion { field("系统版本", version) }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(device.platform == .android ? "序列号" : "UDID")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(device.serial, forType: .string)
-                            } label: { Image(systemName: "doc.on.doc") }
-                                .buttonStyle(.borderless).help("复制设备标识").accessibilityLabel("复制设备标识")
-                        }
-                        Text(device.serial).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                    }
-                    if let transport = device.androidTransport { field("ADB 连接地址", transport) }
-                    if device.connection == .connected {
-                        Divider()
-                        Button { screenshotDevice = device } label: { Label("本机截图", systemImage: "camera") }
-                            .help("仅在这台 Mac 上查看和保存截图")
-                        Button {
-                            mirrors.show(device, using: model)
-                        } label: { Label("本机实时投屏", systemImage: "display") }
-                            .help(device.platform == .ios ? "原生 USB 投屏，可选 WDA 或实验性免签 HID 控制" : "在 Mac 上实时查看 Android 画面，可选手动控制")
-                        if device.platform == .ios {
-                            Button { showPhoneWiFi = true } label: { Label("Wi-Fi 投屏与控制", systemImage: "wifi") }
-                        }
-                        if device.platform == .android {
-                            Button { filesDevice = device } label: { Label("文件管理", systemImage: "folder") }
-                            Button {
-                                Task {
-                                    do { diagnostic = try await DeviceScanner(overrides: model.overrides).androidDiagnostics(device) }
-                                    catch { diagnostic = error.localizedDescription }
-                                }
-                            } label: { Label("控制权限诊断", systemImage: "stethoscope") }
-                            Button { hierarchyDevice = device } label: { Label("界面节点", systemImage: "list.bullet.indent") }
-                                .help("在这台 Mac 上查看 Android 设备的当前界面节点")
-                        }
-                        Button { logsDevice = device } label: { Label("\(device.platform.rawValue) 日志", systemImage: "doc.text.magnifyingglass") }
-                            .help("查看设备日志，不会上传")
-                        Button { appsDevice = device } label: { Label(device.platform == .android ? "应用启动器与安装" : "应用管理", systemImage: "square.grid.2x2") }
-                            .help(device.platform == .ios ? "查看系统登记的应用，或向 LiveContainer 导入 IPA" : "搜索应用，在手机启动、独立开窗或安装 APK")
-                    }
-                    if let hint = device.hint {
-                        Text(hint).font(.callout).foregroundStyle(.secondary)
-                    }
-                } else {
-                    Text("在列表中选择一台设备查看信息。").font(.callout).foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            if !missingTools.isEmpty {
+                HStack(spacing: 9) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(missingTools.map { "\($0.platform.rawValue)：\($0.failure ?? "")" }.joined(separator: "；"))
+                        .font(.callout).lineLimit(2)
+                    Spacer()
+                    Button("查看工具") { showTools = true }.controlSize(.small)
                 }
+                .padding(.vertical, 9).padding(.horizontal, 14)
+                .background(.orange.opacity(0.10))
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(19)
+            if let device = selected {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        deviceHeader(device)
+                        if let hint = device.hint {
+                            Label(hint, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+                        }
+                        if device.connection == .connected { actions(device) }
+                        information(device)
+                    }
+                    .frame(maxWidth: 740, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
+                }.id(device.id)
+            } else {
+                welcome
+            }
         }
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private func field(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout).textSelection(.enabled)
+    private var welcome: some View {
+        VStack(spacing: 12) {
+            ConnectionArtwork().padding(.bottom, 8)
+            if devices.isEmpty {
+                Text("连接你的手机").font(.system(size: 22, weight: .semibold))
+                Text("用数据线连接并解锁手机，或从侧栏选择无线连接。")
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Button("iPhone 直连…") { showNativePhone = true }
+                    Button("连接 Android…", action: connectAndroid)
+                }.controlSize(.large).padding(.top, 8)
+            } else if filteredDevices.isEmpty {
+                Text("没有匹配的设备").font(.title2.bold())
+                Text("试试更换平台，或搜索其他名称和序列号。").foregroundStyle(.secondary)
+            } else {
+                Text("选择一台设备").font(.title2.bold())
+                Text("从侧栏选择设备查看详情，双击已连接的设备打开投屏。").foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.center).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func deviceHeader(_ device: Device) -> some View {
+        HStack(spacing: 20) {
+            DeviceArtwork(platform: device.platform, height: 96)
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 8) {
+                    Text(device.name).font(.system(size: 22, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled).help(device.name)
+                    if device.connection == .connected {
+                        Button {
+                            nickname = model.history.first { $0.id == device.id }?.nickname ?? ""
+                            editingName = device
+                        } label: { Image(systemName: "pencil") }.buttonStyle(.borderless).help("设置昵称").accessibilityLabel("设置昵称")
+                    }
+                }
+                HStack(spacing: 8) {
+                    ConnectionLabel(connection: device.connection)
+                    Text("·")
+                    if device.isWiFiAndroid { Label("Wi-Fi", systemImage: "wifi") }
+                    else if device.isUSBAndroid { Label("USB", systemImage: "cable.connector") }
+                    else { Text(device.systemLabel) }
+                }.font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button { mirrors.show(device, using: model) } label: {
+                HStack(spacing: 8) {
+                    Label("开始投屏", systemImage: "display").fontWeight(.semibold)
+                    Text("⌘↩").opacity(0.8)
+                }.padding(.horizontal, 5)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large).fixedSize()
+            .accessibilityLabel("开始投屏").keyboardShortcut(.return, modifiers: .command)
+            .disabled(device.connection != .connected)
+            .help(device.platform == .ios ? "原生 USB 投屏，可选 WDA 或实验性免签 HID 控制" : "在 Mac 上实时查看 Android 画面，可选手动控制")
         }
     }
 
+    private func actions(_ device: Device) -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 2) {
+                action("截图", "camera") { screenshotDevice = device }
+                    .help("本机截图 · 仅在这台 Mac 上查看和保存截图")
+                action("应用管理", "square.grid.2x2") { appsDevice = device }
+                    .help(device.platform == .ios ? "查看系统登记的应用，或向 LiveContainer 导入 IPA" : "应用启动器与安装 · 在手机启动、独立开窗或安装 APK")
+                if device.platform == .ios {
+                    action("无线投屏", "wifi") { showPhoneWiFi = true }.help("Wi-Fi 投屏与控制")
+                } else {
+                    action("文件管理", "folder") { filesDevice = device }
+                    action("权限诊断", "stethoscope") {
+                        Task {
+                            do { diagnostic = try await DeviceScanner(overrides: model.overrides).androidDiagnostics(device) }
+                            catch { diagnostic = error.localizedDescription }
+                        }
+                    }.help("控制权限诊断")
+                    action("界面节点", "list.bullet.indent") { hierarchyDevice = device }
+                        .help("在这台 Mac 上查看 Android 设备的当前界面节点")
+                }
+                action("设备日志", "doc.text.magnifyingglass") { logsDevice = device }
+                    .help("查看\(device.platform.rawValue) 设备日志，不会上传")
+            }.padding(.vertical, 8)
+            Divider()
+        }
+    }
+
+    private func action(_ title: String, _ icon: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            VStack(spacing: 7) {
+                Image(systemName: icon).font(.system(size: 18, weight: .regular)).frame(height: 22)
+                Text(title).font(.callout).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 62).contentShape(Rectangle())
+        }.buttonStyle(DeviceActionStyle())
+    }
+
+    private func information(_ device: Device) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("设备信息").font(.system(size: 14, weight: .semibold))
+            VStack(spacing: 0) {
+                if let model = device.model { field("型号", model); Divider() }
+                field("系统", device.systemLabel)
+                Divider()
+                field(device.platform == .android ? "序列号" : "UDID", device.serial, copy: true)
+                if let transport = device.androidTransport { Divider(); field("ADB 连接地址", transport) }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 2)
+            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func field(_ title: String, _ value: String, copy: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(.secondary).fixedSize()
+            Spacer(minLength: 0)
+            Text(value).font(copy ? .system(.callout, design: .monospaced) : .callout)
+                .textSelection(.enabled).multilineTextAlignment(.trailing)
+            if copy {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(value, forType: .string)
+                } label: { Image(systemName: "doc.on.doc") }
+                    .buttonStyle(.borderless).help("复制设备标识").accessibilityLabel("复制设备标识")
+            }
+        }
+        .font(.callout).padding(.vertical, 8)
+    }
+
     private var footer: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Text("\(devices.count) 台设备 · \(devices.filter { $0.connection == .connected }.count) 台已连接")
+            Spacer()
             if model.scanning {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.mini)
                 Text("刷新中…")
             } else if let timestamp = model.report?.timestamp {
-                Text("上次刷新：\(timestamp.formatted(date: .omitted, time: .standard))")
+                Text("上次刷新 \(timestamp.formatted(date: .omitted, time: .standard))").monospacedDigit()
             }
-            Spacer()
+            Divider().frame(height: 12)
             Toggle("每 5 秒自动刷新", isOn: $autoRefresh).toggleStyle(.switch).controlSize(.small)
         }
         .font(.caption).foregroundStyle(.secondary)
-        .padding(.horizontal, 16).padding(.vertical, 9)
+        .padding(.horizontal, 16).frame(height: 34)
+    }
+}
+
+private struct DeviceActionStyle: ButtonStyle {
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(.primary.opacity(configuration.isPressed ? 0.12 : hovered ? 0.065 : 0), in: RoundedRectangle(cornerRadius: 7))
+            .onHover { hovered = $0 }
     }
 }
 

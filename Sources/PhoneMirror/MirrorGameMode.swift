@@ -1,6 +1,5 @@
 import AppKit
 import MirrorCore
-import AVFoundation
 import SwiftUI
 
 @MainActor
@@ -18,8 +17,14 @@ final class MirrorGameMode: ObservableObject {
     enum Mode { case idle, editing, playing }
     @Published private(set) var mode = Mode.idle
     @Published var layout = HIDGameLayout()
-    @Published private(set) var profile = "原神"
-    @Published private(set) var names = ["原神"]
+    static let preset = "原神"
+    @Published private(set) var profile = preset
+    @Published private(set) var names = [preset]
+    struct Capture {
+        let point: CGPoint
+        let marker: HIDGameLayout.Marker?
+    }
+    @Published private(set) var capture: Capture?
     @Published private(set) var message: String?
     private weak var sink: (any GameTouchSink)?
     private var input: HIDGameInput?
@@ -38,19 +43,20 @@ final class MirrorGameMode: ObservableObject {
     init(scope: String = "hid", defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.scope = scope
-        load(defaults.string(forKey: lastKey) ?? "原神")
+        load(defaults.string(forKey: lastKey) ?? Self.preset)
     }
 
     func useScope(_ scope: String) {
         guard mode == .idle, self.scope != scope else { return }
         self.scope = scope
-        load(defaults.string(forKey: lastKey) ?? "原神")
+        load(defaults.string(forKey: lastKey) ?? Self.preset)
     }
 
     // The iPhone HUD is inset from the screen edges. Leave saved profiles intact.
     var defaultLayout: HIDGameLayout {
         var preset = HIDGameLayout()
         guard scope == "hid" else { return preset }
+        preset.swipeFollowsMouse = true
         preset[.stick] = CGPoint(x: 0.194, y: 0.765)
         preset[.jump] = CGPoint(x: 0.855, y: 0.660)
         preset[.attack] = CGPoint(x: 0.785, y: 0.757)
@@ -68,39 +74,174 @@ final class MirrorGameMode: ObservableObject {
         return preset
     }
 
+    private func profileNames(_ all: [String: Data]) -> [String] {
+        [Self.preset] + all.keys.filter { $0 != Self.preset }.sorted()
+    }
+
     private func load(_ name: String) {
-        names = Set(profiles.keys).union(["原神"]).sorted()
-        profile = names.contains(name) ? name : "原神"
-        layout = profiles[profile].flatMap { try? JSONDecoder().decode(HIDGameLayout.self, from: $0) } ?? defaultLayout
+        let all = profiles
+        names = profileNames(all)
+        profile = names.contains(name) ? name : Self.preset
+        layout = all[profile].flatMap { try? JSONDecoder().decode(HIDGameLayout.self, from: $0) } ?? defaultLayout
+        if layout.swipeFollowsMouse == nil, scope == "hid", profile == Self.preset {
+            layout.swipeFollowsMouse = true
+        }
+        cancelCapture()
+    }
+
+    func beginCapture(at point: CGPoint, replacing marker: HIDGameLayout.Marker? = nil) {
+        guard mode == .editing, marker?.isButton != false else { return }
+        capture = Capture(point: point, marker: marker)
         message = nil
     }
 
-    func setVisible(_ visible: Bool, for target: HIDGameLayout.Target) {
-        layout.setVisible(visible, for: target)
+    func cancelCapture() {
+        capture = nil
+        message = nil
+    }
+
+    func bind(_ key: HIDGameInput.Key) {
+        guard let capture else { return }
+        do {
+            try layout.bind(key, at: capture.point, replacing: capture.marker?.id)
+            cancelCapture()
+            save()
+        } catch { message = error.localizedDescription }
+    }
+
+    func remove(_ id: String) {
+        layout.remove(id)
+        cancelCapture()
         save()
+    }
+
+    func setVisible(_ visible: Bool, for target: HIDGameLayout.Target) {
+        setVisible(visible, id: target.rawValue)
+    }
+
+    func setVisible(_ visible: Bool, id: String) {
+        do {
+            try layout.setVisible(visible, id: id)
+            message = nil
+            save()
+        } catch { message = error.localizedDescription }
+    }
+
+    private func persist(_ all: [String: Data], selecting name: String) {
+        defaults.set(all, forKey: layoutsKey)
+        defaults.set(name, forKey: lastKey)
+        names = profileNames(all)
+        profile = name
     }
 
     func save() {
         guard let data = try? JSONEncoder().encode(layout) else { return }
         var all = profiles
         all[profile] = data
-        defaults.set(all, forKey: layoutsKey)
-        defaults.set(profile, forKey: lastKey)
-        names = all.keys.sorted()
+        persist(all, selecting: profile)
     }
 
     func select(_ name: String) {
+        guard names.contains(name), name != profile else { return }
         save()
         load(name)
         defaults.set(profile, forKey: lastKey)
     }
 
-    func duplicate(as name: String) {
-        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
-        guard !trimmed.isEmpty, !names.contains(trimmed) else { return }
+    func nameError(_ name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.count > 32 || trimmed.utf8.count > 160 ||
+            trimmed.rangeOfCharacter(from: .controlCharacters) != nil { return "请输入 1 到 32 个字符的名称。" }
+        return names.contains(trimmed) ? "已有同名脚本，请换一个名称。" : nil
+    }
+
+    private func create(_ newLayout: HIDGameLayout, as name: String) {
+        guard nameError(name) == nil else { return }
         save()
-        profile = trimmed
+        cancelCapture()
+        profile = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        layout = newLayout
         save()
+    }
+
+    func newBlank(as name: String) { create(HIDGameLayout(blank: true), as: name) }
+    func duplicate(as name: String) { create(layout, as: name) }
+
+    func rename(to name: String) {
+        guard profile != Self.preset, nameError(name) == nil, let data = try? JSONEncoder().encode(layout) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var all = profiles
+        all.removeValue(forKey: profile)
+        all[trimmed] = data
+        persist(all, selecting: trimmed)
+        cancelCapture()
+    }
+
+    func deleteProfile() {
+        guard profile != Self.preset else { return }
+        var all = profiles
+        all.removeValue(forKey: profile)
+        persist(all, selecting: Self.preset)
+        load(Self.preset)
+    }
+
+    func restorePreset() {
+        guard profile == Self.preset else { return }
+        layout = defaultLayout
+        cancelCapture()
+        save()
+    }
+
+    static let scriptByteLimit = 256 * 1024
+
+    private enum ScriptError: LocalizedError {
+        case tooLarge, invalidName
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge: return "脚本文件不能超过 256 KiB。"
+            case .invalidName: return "脚本名称无效，请使用 1 到 32 个字符。"
+            }
+        }
+    }
+
+    private struct Script: Codable {
+        let name: String
+        let layout: HIDGameLayout
+    }
+
+    func exportScript() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(Script(name: profile, layout: layout))
+    }
+
+    func importFile(at url: URL) throws {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: Self.scriptByteLimit + 1) ?? Data()
+        try importScript(data, fallbackName: url.deletingPathExtension().lastPathComponent)
+    }
+
+    func importScript(_ data: Data, fallbackName: String = "导入的布局") throws {
+        guard data.count <= Self.scriptByteLimit else { throw ScriptError.tooLarge }
+        let decoder = JSONDecoder()
+        let script: Script
+        do {
+            script = try decoder.decode(Script.self, from: data)
+        } catch DecodingError.keyNotFound(let key, let context) where context.codingPath.isEmpty && key.stringValue == "name" {
+            // Older copies of the per-profile data have no script envelope.
+            script = Script(name: fallbackName, layout: try decoder.decode(HIDGameLayout.self, from: data))
+        }
+        let base = script.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var name = base
+        var suffix = 2
+        while names.contains(name) {
+            let tail = " (\(suffix))"
+            name = String(base.prefix(32 - tail.count)) + tail
+            suffix += 1
+        }
+        guard nameError(name) == nil else { throw ScriptError.invalidName }
+        create(script.layout, as: name)
     }
 
     func edit(using controller: any GameTouchSink) {
@@ -111,9 +252,14 @@ final class MirrorGameMode: ObservableObject {
     }
 
     func start(using controller: any GameTouchSink, size: CGSize) {
-        guard mode != .playing, size.width > size.height, NSApp.isActive else { return }
+        guard capture == nil, mode != .playing, size.width > size.height, NSApp.isActive else { return }
         if mode == .editing { save() } else { load(profile) }
         controller.cancelInput()
+        guard layout.markers.contains(where: \.visible) else {
+            mode = .editing
+            message = "请先点击画面添加按键，或启用摇杆、视角。"
+            return
+        }
         guard CGAssociateMouseAndMouseCursorPosition(0) == .success else {
             mode = .editing
             message = "鼠标未锁定，请回到投屏窗口重试。"
@@ -149,7 +295,7 @@ final class MirrorGameMode: ObservableObject {
     }
 
     func exit() {
-        if mode == .editing { save() }
+        if mode == .editing { cancelCapture(); save() }
         guard mode != .idle else { return }
         ticker?.cancel()
         ticker = nil
@@ -181,10 +327,7 @@ final class MirrorGameMode: ObservableObject {
             frames = input?.zoom(scroll) ?? []
             liftAt = .now + .milliseconds(150)
         } else if delta != .zero {
-            // On iPhone, Genshin turns the camera in the direction of the swipe.
-            // The generic gesture instead drags the scene opposite to the mouse.
-            let direction: CGFloat = scope == "hid" && profile == "原神" ? -1 : 1
-            frames = input?.look(dx: delta.x * direction, dy: delta.y * direction) ?? []
+            frames = input?.look(dx: delta.x, dy: delta.y) ?? []
             if !frames.isEmpty { liftAt = .now + .milliseconds(95) }
         }
         if let deadline = liftAt, ContinuousClock.now >= deadline {
@@ -196,33 +339,29 @@ final class MirrorGameMode: ObservableObject {
         deliver(frames)
     }
 
-    // Physical positions keep WASD usable with a Chinese input source active.
-    private static let keys: [UInt16: HIDGameInput.Key] = [
-        13: .w, 0: .a, 1: .s, 2: .d, 49: .space, 14: .e, 12: .q, 3: .f,
-        18: .one, 19: .two, 20: .three, 21: .four, 46: .m, 11: .b, 8: .c
-    ]
-
     func handle(_ event: NSEvent) -> Bool {
+        if mode == .editing, capture != nil {
+            switch event.type {
+            case .keyDown:
+                guard !event.modifierFlags.contains(.command) else { return false }
+                if event.keyCode == 53 { cancelCapture(); return true }
+                if event.isARepeat { return true }
+            case .flagsChanged:
+                guard let (key, down) = GameKeyEvent.input(event), down else { return false }
+                bind(key)
+                return true
+            default: return false // Only the picture accepts mouse buttons; keep the toolbar usable.
+            }
+            if let (key, _) = GameKeyEvent.input(event) { bind(key) }
+            else { message = "暂不支持此键，请换一个键。" }
+            return true
+        }
         guard mode == .playing else { return false }
-        let key: HIDGameInput.Key
-        let down: Bool
         switch event.type {
         case .keyDown, .keyUp:
             if event.keyCode == 53 { exit(); return true }
             if event.modifierFlags.contains(.command) { exit(); return false }
-            guard let mapped = Self.keys[event.keyCode], !event.isARepeat else { return true }
-            key = mapped
-            down = event.type == .keyDown
-        case .flagsChanged:
-            guard event.keyCode == 56 || event.keyCode == 60 else { return false }
-            key = .shift
-            down = event.modifierFlags.contains(.shift)
-        case .leftMouseDown, .leftMouseUp:
-            key = .leftMouse
-            down = event.type == .leftMouseDown
-        case .rightMouseDown, .rightMouseUp:
-            key = .rightMouse
-            down = event.type == .rightMouseDown
+            if event.isARepeat { return true }
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             delta.x += event.deltaX
             delta.y += event.deltaY
@@ -230,108 +369,13 @@ final class MirrorGameMode: ObservableObject {
         case .scrollWheel:
             if event.momentumPhase.isEmpty { scroll += event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.1 : 1) }
             return true
-        default: return false
+        default: break
+        }
+        guard let (key, down) = GameKeyEvent.input(event) else {
+            return event.type == .keyDown || event.type == .keyUp
         }
         let frames = input?.key(key, down: down) ?? []
         deliver(frames)
         return true
-    }
-}
-
-/// The overlay and the event surface use the same aspect-fit rectangle. Black
-/// bars never become part of the saved control coordinates.
-struct GameLayoutOverlay: View {
-    @ObservedObject var game: MirrorGameMode
-    let picture: CGSize
-    @State private var moving: HIDGameLayout.Target?
-
-    var body: some View {
-        GeometryReader { proxy in
-            let rect = AVMakeRect(aspectRatio: picture, insideRect: CGRect(origin: .zero, size: proxy.size))
-            let radius = game.layout.stickRadius * rect.height
-            let stick = game.layout[.stick]
-            if game.layout.isVisible(.stick) {
-                Circle().stroke(.cyan.opacity(0.85), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                    .frame(width: radius * 2, height: radius * 2)
-                    .position(x: rect.minX + stick.x * rect.width, y: rect.minY + stick.y * rect.height)
-                    .allowsHitTesting(false)
-            }
-            ForEach(HIDGameLayout.Target.allCases.filter(game.layout.isVisible), id: \.self) { target in
-                let p = game.layout[target]
-                let tint: Color = (target == .stick || target == .look) ? .cyan : .white
-                let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-                Text(target.label).font(.system(size: 12, weight: .bold, design: .rounded))
-                    .foregroundStyle(moving == target ? .black : tint)
-                    .padding(.horizontal, 6).frame(minWidth: 27, minHeight: 27)
-                    .background(moving == target ? Color.cyan : .black.opacity(0.64), in: shape)
-                    .overlay(shape.strokeBorder(tint, lineWidth: 1.4))
-                    .shadow(radius: 3).contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("game.picture"))
-                        .onChanged { drag in
-                            guard rect.width > 0, rect.height > 0 else { return }
-                            moving = target
-                            game.layout[target] = CGPoint(x: (drag.location.x - rect.minX) / rect.width,
-                                                          y: (drag.location.y - rect.minY) / rect.height)
-                        }
-                        .onEnded { _ in moving = nil; game.save() })
-                    .contextMenu {
-                        Button("隐藏「\(target.label)」") { game.setVisible(false, for: target) }
-                    }
-                    .position(x: rect.minX + rect.width * p.x, y: rect.minY + rect.height * p.y)
-                    .zIndex(moving == target ? 1 : 0)
-            }
-        }
-        .coordinateSpace(name: "game.picture")
-    }
-}
-
-struct GameEditorBar: View {
-    @ObservedObject var game: MirrorGameMode
-    let start: () -> Void
-    @State private var adding = false
-    @State private var name = ""
-    @State private var resetting = false
-
-    var body: some View {
-        VStack(spacing: 7) {
-            HStack {
-                Picker("布局", selection: Binding(get: { game.profile }, set: game.select)) {
-                    ForEach(game.names, id: \.self) { Text($0).tag($0) }
-                }.labelsHidden().frame(width: 102)
-                Button { name = ""; adding = true } label: { Image(systemName: "plus") }
-                    .help("复制为新游戏布局")
-                Text("灵敏度")
-                Slider(value: $game.layout.sensitivity, in: 0.25...3).frame(maxWidth: 130)
-                Text(String(format: "%.2f×", game.layout.sensitivity)).monospacedDigit()
-                Text("摇杆半径")
-                Slider(value: $game.layout.stickRadius, in: 0.04...0.22).frame(maxWidth: 120)
-                Button("重置") { resetting = true }
-            }
-            HStack {
-                Menu {
-                    ForEach(HIDGameLayout.Target.allCases, id: \.self) { target in
-                        Toggle(target.label, isOn: Binding(get: { game.layout.isVisible(target) },
-                                                           set: { game.setVisible($0, for: target) }))
-                    }
-                } label: { Label("显示键位", systemImage: "eye") }
-                .fixedSize().help("取消勾选可隐藏并停用键位，重新勾选恢复原位置。")
-                Text(game.message ?? "拖动对齐，右键隐藏。Esc 释放鼠标。")
-                    .foregroundStyle(.secondary).font(.caption)
-                Spacer()
-                Button("保存并关闭") { game.exit() }
-                Button("开始游戏", action: start).buttonStyle(.borderedProminent)
-            }
-        }
-        .controlSize(.small).padding(.horizontal, 12).padding(.vertical, 9)
-        .alert("复制当前布局", isPresented: $adding) {
-            TextField("游戏名称", text: $name)
-            Button("取消", role: .cancel) {}
-            Button("保存") { game.duplicate(as: name) }
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || game.names.contains(String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))))
-        }
-        .alert("重置「\(game.profile)」的键位和灵敏度？", isPresented: $resetting) {
-            Button("取消", role: .cancel) {}
-            Button("重置", role: .destructive) { game.layout = game.defaultLayout; game.save() }
-        }
     }
 }

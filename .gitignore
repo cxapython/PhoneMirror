@@ -3,5 +3,5 @@
 Helpers/PhoneHID/target/
 .DS_Store
 /dist/*
-!/dist/PhoneMirror-0.5.19-macos-universal.dmg
-!/dist/PhoneMirror-0.5.19-macos-universal.dmg.sha256
+!/dist/PhoneMirror-0.5.20-macos-universal.dmg
+!/dist/PhoneMirror-0.5.20-macos-universal.dmg.sha256

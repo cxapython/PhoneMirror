@@ -1,104 +1,43 @@
 import Foundation
 
-/// Normalized positions in the displayed picture, before digitizer rotation.
-public struct HIDGameLayout: Codable, Equatable, Sendable {
-    public enum Target: String, CaseIterable, Codable, Sendable {
-        case stick, look, attack, dash, jump, skill, burst, interact
-        case one, two, three, four, map, bag, party
-
-        public var label: String {
-            switch self {
-            case .stick: return "WASD"
-            case .look: return "视角"
-            case .attack: return "左键"
-            case .dash: return "⇧/右键"
-            case .jump: return "空格"
-            case .skill: return "E"
-            case .burst: return "Q"
-            case .interact: return "F"
-            case .one: return "1"
-            case .two: return "2"
-            case .three: return "3"
-            case .four: return "4"
-            case .map: return "M"
-            case .bag: return "B"
-            case .party: return "C"
-            }
-        }
-
-        var initial: CGPoint {
-            switch self {
-            case .stick: return CGPoint(x: 0.148, y: 0.772)
-            case .look: return CGPoint(x: 0.60, y: 0.46)
-            case .attack: return CGPoint(x: 0.87, y: 0.815)
-            case .dash: return CGPoint(x: 0.938, y: 0.89)
-            case .jump: return CGPoint(x: 0.945, y: 0.708)
-            case .skill: return CGPoint(x: 0.795, y: 0.883)
-            case .burst: return CGPoint(x: 0.733, y: 0.815)
-            case .interact: return CGPoint(x: 0.694, y: 0.57)
-            case .one: return CGPoint(x: 0.914, y: 0.215)
-            case .two: return CGPoint(x: 0.914, y: 0.33)
-            case .three: return CGPoint(x: 0.914, y: 0.445)
-            case .four: return CGPoint(x: 0.914, y: 0.56)
-            case .map: return CGPoint(x: 0.098, y: 0.135)
-            case .bag: return CGPoint(x: 0.875, y: 0.068)
-            case .party: return CGPoint(x: 0.943, y: 0.068)
-            }
-        }
-    }
-
-    public var sensitivity: CGFloat = 1
-    public var stickRadius: CGFloat = 0.115 // fraction of the picture height
-    private var positions: [String: CGPoint] = [:]
-    // Absent in existing saved layouts. Hiding a key never discards its position.
-    private var hidden: Set<Target>?
-    public init() {}
-
-    public func isVisible(_ target: Target) -> Bool { hidden?.contains(target) != true }
-
-    public mutating func setVisible(_ visible: Bool, for target: Target) {
-        var keys = hidden ?? []
-        if visible { keys.remove(target) } else { keys.insert(target) }
-        hidden = keys.isEmpty ? nil : keys
-    }
-
-    public subscript(_ target: Target) -> CGPoint {
-        get { positions[target.rawValue] ?? target.initial }
-        set {
-            guard newValue.x.isFinite, newValue.y.isFinite else { return }
-            positions[target.rawValue] = CGPoint(x: min(1, max(0, newValue.x)), y: min(1, max(0, newValue.y)))
-        }
-    }
-}
-
 /// Pure input state. Each update is a full five-slot snapshot, including explicit
 /// vacancies. The helper compares adjacent snapshots to lift only missing IDs.
 public struct HIDGameInput {
     public typealias Frame = [CGPoint?]
-    public enum Key: Hashable {
-        case w, a, s, d, leftMouse, rightMouse, shift, space, e, q, f, one, two, three, four, m, b, c
+    public enum Key: String, Codable, Sendable {
+        case a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z
+        case zero = "0", one = "1", two = "2", three = "3", four = "4", five = "5"
+        case six = "6", seven = "7", eight = "8", nine = "9"
+        case leftMouse, rightMouse, middleMouse, mouse4, mouse5
+        case shift, control, option, space, tab, enter, backspace, up, down, left, right
+        case minus = "-", equal = "=", comma = ",", period = ".", slash = "/", backslash = "\\"
+        case semicolon = ";", quote = "'", grave = "`", leftBracket = "[", rightBracket = "]"
+        case f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12
 
-        var action: HIDGameLayout.Target? {
+        public var label: String {
             switch self {
-            case .w, .a, .s, .d: return nil
-            case .leftMouse: return .attack
-            case .rightMouse, .shift: return .dash
-            case .space: return .jump
-            case .e: return .skill
-            case .q: return .burst
-            case .f: return .interact
-            case .one: return .one
-            case .two: return .two
-            case .three: return .three
-            case .four: return .four
-            case .m: return .map
-            case .b: return .bag
-            case .c: return .party
+            case .leftMouse: return "左键"
+            case .rightMouse: return "右键"
+            case .middleMouse: return "中键"
+            case .mouse4: return "侧键4"
+            case .mouse5: return "侧键5"
+            case .space: return "空格"
+            case .shift: return "⇧"
+            case .control: return "⌃"
+            case .option: return "⌥"
+            case .enter: return "回车"
+            case .backspace: return "退格"
+            case .up: return "↑"
+            case .down: return "↓"
+            case .left: return "←"
+            case .right: return "→"
+            default: return rawValue.uppercased()
             }
         }
     }
 
-    private enum Finger: Equatable { case target(HIDGameLayout.Target), zoomLeft, zoomRight }
+    private enum Finger: Equatable { case button(String), stick, look, zoomLeft, zoomRight }
+    private let bindings: [Key: HIDGameLayout.Marker]
     private let layout: HIDGameLayout
     private let aspect: CGFloat
     private var held = Set<Key>()
@@ -108,6 +47,11 @@ public struct HIDGameInput {
 
     public init(layout: HIDGameLayout, picture: CGSize) {
         self.layout = layout
+        var bindings = [Key: HIDGameLayout.Marker]()
+        for marker in layout.markers where marker.visible {
+            for key in marker.keys { bindings[key] = marker }
+        }
+        self.bindings = bindings
         aspect = max(1, picture.width / max(1, picture.height))
     }
 
@@ -119,27 +63,27 @@ public struct HIDGameInput {
     }
 
     public mutating func key(_ key: Key, down: Bool) -> [Frame] {
-        guard layout.isVisible(key.action ?? .stick) else { return [] }
+        guard let marker = bindings[key] else { return [] }
         guard down != held.contains(key) else { return [] }
         if down { held.insert(key) } else { held.remove(key) }
         let old = points
         var frames = [Frame]()
-        if let action = key.action {
-            let pressed = held.contains { $0.action == action }
-            set(.target(action), pressed ? layout[action] : nil)
+        if !marker.isStick {
+            let pressed = marker.keys.contains(where: held.contains)
+            set(.button(marker.id), pressed ? marker.point : nil)
         } else {
             let x: CGFloat = (held.contains(.d) ? 1 : 0) - (held.contains(.a) ? 1 : 0)
             let y: CGFloat = (held.contains(.s) ? 1 : 0) - (held.contains(.w) ? 1 : 0)
             let center = layout[.stick]
             if x == 0 && y == 0 {
-                set(.target(.stick), nil)
+                set(.stick, nil)
             } else {
-                if !fingers.contains(.target(.stick)), fingers.contains(nil) {
-                    set(.target(.stick), center)
+                if !fingers.contains(.stick), fingers.contains(nil) {
+                    set(.stick, center)
                     frames.append(points)
                 }
                 let r = layout.stickRadius / hypot(x, y)
-                set(.target(.stick), CGPoint(x: center.x + x * r / aspect, y: center.y + y * r))
+                set(.stick, CGPoint(x: center.x + x * r / aspect, y: center.y + y * r))
             }
         }
         if points != (frames.last ?? old) { frames.append(points) }
@@ -151,7 +95,7 @@ public struct HIDGameInput {
     public mutating func look(dx: CGFloat, dy: CGFloat) -> [Frame] {
         guard layout.isVisible(.look) else { return [] }
         guard dx.isFinite, dy.isFinite, dx != 0 || dy != 0, !fingers.contains(.zoomLeft) else { return [] }
-        let camera = Finger.target(.look)
+        let camera = Finger.look
         let center = layout[.look]
         var frames = [Frame]()
         if !fingers.contains(camera) {
@@ -160,8 +104,7 @@ public struct HIDGameInput {
             frames.append(points)
         }
         guard let i = fingers.firstIndex(of: camera), let p = points[i] else { return frames }
-        let scale = layout.sensitivity / 520
-        // Drag the scene opposite the desired camera motion.
+        let scale = layout.sensitivity / 520 * (layout.swipeFollowsMouse == true ? -1 : 1)
         let next = CGPoint(x: p.x - dx * scale / aspect, y: p.y - dy * scale)
         set(camera, next)
         frames.append(points)
@@ -198,7 +141,7 @@ public struct HIDGameInput {
 
     public mutating func endCamera() -> [Frame] {
         let old = points
-        set(.target(.look), nil)
+        set(.look, nil)
         set(.zoomLeft, nil)
         set(.zoomRight, nil)
         return old == points ? [] : [points]
