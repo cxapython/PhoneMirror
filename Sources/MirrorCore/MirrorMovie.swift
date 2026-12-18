@@ -2,10 +2,14 @@ import AVFoundation
 import CoreImage
 import Foundation
 
-/// A silent, fixed-canvas movie. The caller awaits each append, never queuing unbounded frames.
+/// A fixed-canvas movie with optional phone audio. The caller awaits each append, never queuing unbounded frames.
 public actor MirrorMovie {
     private let writer: AVAssetWriter
     private let input: AVAssetWriterInput
+    private let audio: MirrorMovieAudio?
+    private let audioInput: AVAssetWriterInput?
+    private var nextAudio: Int64 = 0
+    public nonisolated let start: TimeInterval
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let canvas: CGRect
@@ -13,7 +17,7 @@ public actor MirrorMovie {
     private let staging: URL
     private var last: CMTime = .invalid
 
-    public init(destination: URL, first: CVPixelBuffer, mbps: Int = 0) throws {
+    public init(destination: URL, first: CVPixelBuffer, mbps: Int = 0, audio: MirrorMovieAudio? = nil) throws {
         self.destination = destination
         let temp = destination.deletingLastPathComponent().appendingPathComponent(".phone-\(UUID()).mov")
         staging = temp
@@ -35,15 +39,44 @@ public actor MirrorMovie {
         ])
         guard writer.canAdd(input) else { throw CommandError.failed("Mac 不支持当前画面的 H.264 编码。") }
         writer.add(input)
+        self.audio = audio
+        if audio != nil {
+            let track = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 2,
+                AVSampleRateKey: Int(MirrorMovieAudio.rate), AVEncoderBitRateKey: 160_000
+            ])
+            track.expectsMediaDataInRealTime = true
+            guard writer.canAdd(track) else { throw CommandError.failed("无法添加 AAC 录音轨道。") }
+            writer.add(track)
+            audioInput = track
+        } else { audioInput = nil }
+        start = ProcessInfo.processInfo.systemUptime
         guard writer.startWriting() else {
             try? FileManager.default.removeItem(at: temp)
             throw writer.error ?? CommandError.failed("无法开始录屏。")
         }
         writer.startSession(atSourceTime: .zero)
+        audio?.begin()
+    }
+
+    private func appendAudio(stop: Bool = false) throws {
+        guard let audio, let audioInput else { return }
+        guard audioInput.isReadyForMoreMediaData || stop else { return }
+        let chunk = audio.drain(stop: stop)
+        guard !chunk.bytes.isEmpty, audioInput.isReadyForMoreMediaData else { return }
+        let rate = MirrorMovieAudio.rate
+        let frames = Int64(chunk.bytes.count / MirrorMovieAudio.bytesPerFrame)
+        let first = Int64((chunk.end - start) * Double(rate)) - frames
+        // Use sample counts for continuous playback; re-anchor after a real gap.
+        if nextAudio == 0 || first - nextAudio > Int64(rate / 12) { nextAudio = max(0, first) }
+        let buffer = try MirrorMovieAudio.sample(chunk.bytes, at: CMTime(value: nextAudio, timescale: rate))
+        guard audioInput.append(buffer) else { throw writer.error ?? CommandError.failed("录屏声音写入失败。") }
+        nextAudio += frames
     }
 
     public func append(_ pixels: CVPixelBuffer, elapsed: TimeInterval) throws {
         guard writer.status == .writing else { throw writer.error ?? CommandError.failed("录屏已停止。") }
+        try appendAudio()
         guard input.isReadyForMoreMediaData else { return }
         let time = last.isValid ? CMTime(seconds: elapsed, preferredTimescale: 600) : .zero
         guard !last.isValid || time > last else { return }
@@ -65,11 +98,13 @@ public actor MirrorMovie {
     }
 
     public func cancel() {
+        _ = audio?.drain(stop: true)
         if writer.status == .writing { writer.cancelWriting() }
         try? FileManager.default.removeItem(at: staging)
     }
 
     public func finish(elapsed: TimeInterval) async throws {
+        do { try appendAudio(stop: true) } catch { cancel(); throw error }
         guard writer.status == .writing else {
             let error = writer.error ?? CommandError.failed("录屏已停止。")
             if writer.status == .failed { cancel() }
@@ -78,6 +113,7 @@ public actor MirrorMovie {
         guard last.isValid else { cancel(); throw CommandError.failed("未收到可录制画面。") }
         writer.endSession(atSourceTime: max(last + CMTime(value: 1, timescale: 30), CMTime(seconds: elapsed, preferredTimescale: 600)))
         input.markAsFinished()
+        audioInput?.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else {
             cancel()

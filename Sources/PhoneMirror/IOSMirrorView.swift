@@ -85,7 +85,7 @@ final class IOSMirrorModel: ObservableObject {
     @Published private(set) var streamConflict: IOSHIDStreamConflict?
     @Published private(set) var releasingStream = false
     @Published private(set) var repairing = false
-    let game = IOSGameMode()
+    let game = MirrorGameMode()
     let clipboard: MirrorClipboard
     @Published var landscapeMode = IOSLandscapeMode.automatic { didSet { applyOrientation() } }
     @Published private(set) var detected: IOSHIDOrientation?
@@ -364,8 +364,12 @@ final class IOSMirrorModel: ObservableObject {
             guard let self, self.revision == expected, let session = self.session else { return }
             defer { if self.revision == expected { self.audioBusy = false } }
             do {
-                try await session.setAudioPlayback(enabled)
-                if self.revision == expected { self.audioEnabled = enabled }
+                let tap = try await session.setAudioPlayback(enabled)
+                if self.revision == expected {
+                    self.audioEnabled = enabled
+                    self.media.movieAudio = tap
+                    if enabled && tap == nil { self.audioError = "可播放声音，但当前 USB 来源不支持录音。" }
+                }
             } catch {
                 if self.revision == expected { self.audioError = error.localizedDescription }
             }
@@ -665,7 +669,7 @@ private struct IOSMirrorView: View {
     @ObservedObject var model: IOSMirrorModel
     @ObservedObject var effects: MirrorWindowEffects
     @ObservedObject var controller: IOSMirrorWindow
-    @ObservedObject var game: IOSGameMode
+    @ObservedObject var game: MirrorGameMode
     @State private var settingsVisible = false
     @State private var qualityVisible = false
     @State private var confirmRepair = false

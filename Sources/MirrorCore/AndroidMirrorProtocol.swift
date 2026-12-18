@@ -87,9 +87,13 @@ enum MirrorInput {
     }
 
     static func touch(_ action: UInt8, at point: CGPoint, size: AndroidMirrorSize, secondFinger: Bool = false) -> Data? {
+        touch(action, at: point, size: size, pointerID: UInt64.max - (secondFinger ? 2 : 1))
+    }
+
+    static func touch(_ action: UInt8, at point: CGPoint, size: AndroidMirrorSize, pointerID: UInt64) -> Data? {
         guard (0...2).contains(action), let (x, y) = size.pixel(point) else { return nil }
         var data = Data([2, action])
-        append(UInt64.max - (secondFinger ? 2 : 1), to: &data) // scrcpy generic (-2) and virtual (-3) fingers.
+        append(pointerID, to: &data)
         append(UInt32(x), to: &data)
         append(UInt32(y), to: &data)
         append(UInt16(size.width), to: &data)

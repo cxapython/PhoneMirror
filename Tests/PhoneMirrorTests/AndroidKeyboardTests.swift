@@ -29,7 +29,7 @@ final class AndroidKeyboardTests: XCTestCase {
         XCTAssertEqual(action(123, [.numericPad, .shift]), .send(.key(.left, shift: true)))
         XCTAssertEqual(action(6, .command), .send(.undo))
         XCTAssertEqual(action(6, [.shift, .command]), .send(.redo))
-        let shortcuts: [UInt16: AndroidKeyboard] = [40: .toggleTyping, 46: .toggleAudio, 2: .toggleDisplay,
+        let shortcuts: [UInt16: AndroidKeyboard] = [40: .toggleTyping, 5: .startGame, 46: .toggleAudio, 2: .toggleDisplay,
             37: .send(.key(.power)), 32: .send(.key(.wake)), 45: .send(.notifications), 12: .send(.quickSettings),
             1: .send(.key(.overview)), 15: .send(.rotate), 123: .send(.key(.back)),
             125: .send(.key(.volumeDown)), 126: .send(.key(.volumeUp))]

@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cxapython/PhoneMirror/raw/refs/heads/main/dist/PhoneMirror-0.5.17-macos-universal.dmg"><strong>下载 0.5.17 · Universal DMG</strong></a>
-  <br>SHA-256：<code>2d01275f1125fd9735805b637447c7f5a34c7d7df6cfc94e4a71b445b49530a1</code>
+  <a href="https://github.com/cxapython/PhoneMirror/raw/refs/heads/main/dist/PhoneMirror-0.5.18-macos-universal.dmg"><strong>下载 0.5.18 · Universal DMG</strong></a>
+  <br>SHA-256：<code>373c75f1cd4fc9a59005db0db91ce3e0aff4c1a533f020fcdce8cb9d2f42e26f</code>
 </p>
 
 <p align="center">
@@ -19,6 +19,8 @@
 </p>
 
 在 Mac 上同时打开多台手机的画面，用鼠标操作，按 `⌥C` 复制屏幕文字，或把一段操作录成视频。设备发现、画面解码、录制和文字识别都在本机完成，不需要注册账号或部署服务器。
+
+> **0.5.18** · Android 新增[横屏游戏模式](#横屏游戏模式)、按游戏保存布局和手机亮度调节。Android 与 USB iPhone 在收到手机音频时可将声音一起录入 MOV。
 
 ## 第一次连接
 
@@ -118,6 +120,7 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 | 通知栏 / 快捷设置 | `⌥N` / `⌥Q` | 在「按键」菜单中点「收起面板」关闭。 |
 | 旋转手机屏幕 | `⌥R` | 请求手机切换横竖屏。锁定方向的应用可能不响应。 |
 | 唤醒 / 电源键 | `⌥U` / `⌥L` | 唤醒不会解锁。电源键根据当前状态切换，也可在菜单里单独选「休眠」。 |
+| 调节手机亮度 | 按键 → 手机亮度 | 主屏窗口可选 5% 至 100% 六档，不调节 Mac 画面。修改的是手机系统亮度，退出后不自动还原，自动亮度可能再次调整。 |
 | 熄屏投屏 | `⌥D` | 请求关闭手机实体屏幕并保留 Mac 画面，再按恢复。关闭控制或结束连接时会尝试恢复显示。若设备未恢复，请使用手机电源键。 |
 | 音量 / 手机声音 | `⌥↑`、`⌥↓` / `⌥M` | 前两项调整手机音量；`⌥M` 开关 Mac 播放，无需开启鼠标控制。 |
 
@@ -133,7 +136,7 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 | --- | --- |
 | **同时查看多台设备** | 每台手机独立开窗，可置顶或全屏。 |
 | **提取画面内容** | 截图可保存或复制到剪贴板。按 `⌥C` 识别当前画面的文字并复制。 |
-| **录制操作** | 点录屏按钮开始，再点一次保存为 MOV。录屏文件不含声音，Mac 播放不受影响。 |
+| **录制操作** | 点录屏按钮开始，再点一次保存为 MOV。当前窗口已接收手机音频时，保存面板默认勾选「同时录制手机声音」，取消勾选可只录画面。 |
 | **操作 Android** | 打开「允许鼠标控制」后可点击、拖动、直接打字、粘贴文字和发送导航键。可选画质和 H.264 / H.265 编码。 |
 | **管理设备** | 在设备详情查看日志和应用列表。Android 支持查看界面节点、安装 APK；iPhone 可选用 LiveContainer 导入 IPA。 |
 
@@ -194,13 +197,13 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 
 ## 横屏游戏模式
 
-**适用于 iPhone · USB · 免签 HID。** 把按键标记拖到游戏按钮上，键盘和鼠标就能在对应位置模拟触摸。
+**适用于 Android（USB / Wi-Fi）及 iPhone 免签 HID 控制。** 把按键标记拖到游戏按钮上，键盘和鼠标就能在对应位置模拟触摸。
 
 ![原神预设的触点位置示意：左侧 WASD 摇杆，中间偏右为视角，右侧为技能、普攻及切换角色](docs/images/game-layout.svg)
 
 *示意图按「原神」预设坐标绘制，不是游戏截图。按键对应的是屏幕位置，不会自动识别角色、技能或交互对象。*
 
-1. **横放手机。** 方向默认自动识别。显示「暂用」时沿用上次横屏方向，首次默认朝右；若点击落在对角，可手动指定「充电口朝左」或「充电口朝右」。
+1. **切到横屏。** Android 请先进入游戏横屏画面；iPhone 方向默认自动识别。显示「暂用」时沿用上次横屏方向，首次默认朝右；若点击落在对角，可手动指定「充电口朝左」或「充电口朝右」。
 2. **对齐键位。** 开启鼠标控制，点「游戏模式」。将 `WASD` 放到摇杆中心，「视角」放在空白处，其余标记对准游戏按钮。可微调摇杆半径和视角灵敏度。
 3. **开始游戏。** 点「开始游戏」锁定鼠标，按 `Esc` 释放。切换全屏和窗口模式会退出游戏模式，按 `⌥G` 可再次使用已保存的布局。
 
@@ -211,14 +214,16 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 | `E` / `Q` | 元素战技 / 元素爆发 | `空格` / `F` | 跳跃 / 交互 |
 | `1` – `4` | 点击队伍对应位置 | `M` / `B` / `C` | 地图 / 背包 / 角色 |
 
-键位按手机有效画面的比例保存，不含窗口黑边。只调整 Mac 窗口尺寸通常无需重新校准；游戏界面缩放、按键位置或队伍排列改变后，请重新检查触点。
+Android 在进入游戏模式时读取当前前台应用包名，按设备和应用分别保存布局。独立窗口使用启动时的包名，无法识别时使用这台设备的主屏布局。切换游戏后按 `Esc` 退出再重新进入；点「+」可以为同一游戏保存多套布局。全屏下从悬浮球进入，游戏模式临时关闭裁边。
+
+最多同时模拟五个触点，可同时移动、转视角和攻击。切出窗口、关闭控制或画面重新连接时会退出操作。键位按手机有效画面的比例保存，不含窗口黑边。只调整 Mac 窗口尺寸通常无需重新校准；游戏界面缩放、按键位置或队伍排列改变后，请重新检查触点。
 
 ## 常见问题
 
 <details>
 <summary><strong>有画面，但 Mac 没有声音？</strong></summary>
 
-1. 确认手机正在播放有声内容，检查 Mac 的当前输出设备与音量。录屏保存的 MOV 本身不含声音。
+1. 确认手机正在播放有声内容，检查 Mac 的当前输出设备与音量。录屏前请确认当前窗口正在播放手机声音，并在保存面板勾选「同时录制手机声音」。
 2. **Android**：检查「手机声音」和同一台手机的其他投屏窗口。使用双端播放时若只有手机出声，先切回「仅 Mac」重试。
 3. **iPhone**：用 USB 直连并把码率设为「自动」，在「系统设置 → 隐私与安全性 → 麦克风」中允许 PhoneMirror，再打开「手机声音」。需要无线声音时请选择 AirPlay。
 
@@ -281,7 +286,7 @@ swift test
 cargo test --locked --manifest-path Helpers/PhoneHID/Cargo.toml --target-dir .build/coredevice
 
 # 单独运行横屏键鼠映射和免签 HID 功能测试
-swift test --filter 'GameKeyMappingTests|IOSAccessoryTests|IOSControlIntegrationTests'
+swift test --filter 'Game|MirrorMovieAudioTests|IOSAccessoryTests|IOSControlIntegrationTests'
 
 # 使用独立剪贴板和模拟设备测试双向文本传输
 swift test --filter Clipboard
@@ -289,7 +294,7 @@ swift test --filter Clipboard
 # 生成 Intel 和 Apple 芯片共用的 DMG
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ./scripts/package-dmg.sh
-(cd dist && shasum -a 256 -c PhoneMirror-0.5.17-macos-universal.dmg.sha256)
+(cd dist && shasum -a 256 -c PhoneMirror-0.5.18-macos-universal.dmg.sha256)
 ```
 
 [键位测试](Tests/PhoneMirrorTests/GameKeyMappingTests.swift)模拟 19 种按键及鼠标输入，检查左右两种横屏方向下的触点坐标和抬起事件。测试在 Mac 上捕获 HID 数据包，**不代表已在《原神》真机中逐键验证**。需要手机或下载开发者镜像的集成测试默认跳过。

@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 final class MirrorMedia: ObservableObject {
     private static var pending = [UUID: Task<Void, Never>]()
     var recordingMbps = 0
+    @Published var movieAudio: MirrorMovieAudio?
     private var latest: CVPixelBuffer?
     @Published private(set) var recording = false
     @Published private(set) var saving = false
@@ -35,6 +36,7 @@ final class MirrorMedia: ObservableObject {
     static func finishBeforeQuit() -> [Task<Void, Never>] { Array(pending.values) }
 
     func stop() {
+        movieAudio = nil
         latest = nil
         submitted.removeAll()
         recognition?.cancel()
@@ -109,11 +111,12 @@ final class MirrorMedia: ObservableObject {
         } catch { report(error) }
     }
 
-    private func choose(_ type: UTType, action: @escaping (URL) throws -> Void) {
+    private func choose(_ type: UTType, accessory: NSView? = nil, action: @escaping (URL) throws -> Void) {
         guard panel == nil else { return }
         let dialog = NSSavePanel()
         panel = dialog
         dialog.allowedContentTypes = [type]
+        dialog.accessoryView = accessory
         dialog.nameFieldStringValue = "PhoneMirror-\(Int(Date().timeIntervalSince1970)).\(type.preferredFilenameExtension ?? "mov")"
         let expected = revision
         dialog.begin { [weak self] response in
@@ -127,17 +130,23 @@ final class MirrorMedia: ObservableObject {
     func toggleRecording() {
         if recording { recording = false; saving = true; return }
         guard !saving else { return }
-        choose(.quickTimeMovie) { [weak self] url in
+        let sound = NSButton(checkboxWithTitle: "同时录制手机声音", target: nil, action: nil)
+        sound.isEnabled = movieAudio != nil
+        sound.state = sound.isEnabled ? .on : .off
+        if !sound.isEnabled { sound.title = "仅录制画面（当前窗口没有可用的手机音频）" }
+        sound.sizeToFit()
+        choose(.quickTimeMovie, accessory: sound) { [weak self] url in
             guard let self else { return }
             let first = try pixels()
-            let movie = try MirrorMovie(destination: url, first: first, mbps: recordingMbps)
+            let audio = sound.state == .on ? movieAudio : nil
+            if sound.state == .on && audio == nil { throw MediaError("手机声音已断开，请重新选择录制方式。") }
+            let movie = try MirrorMovie(destination: url, first: first, mbps: recordingMbps, audio: audio)
             let id = UUID()
             seconds = 0
             recording = true
             Self.pending[id] = Task { [self] in
                 defer { Self.pending[id] = nil; self.saving = false; self.recording = false }
-                let start = ProcessInfo.processInfo.systemUptime
-                func elapsed() -> Double { ProcessInfo.processInfo.systemUptime - start }
+                func elapsed() -> Double { ProcessInfo.processInfo.systemUptime - movie.start }
                 do {
                     try await movie.append(first, elapsed: 0)
                     while self.recording {
@@ -196,7 +205,7 @@ struct MirrorMediaButtons: View {
             } else { Image(systemName: media.saving ? "hourglass" : "record.circle") }
         }
         .disabled(media.saving || (!available && !media.recording))
-        .help(media.recording ? "停止并保存录屏" : "录制本机画面（MOV，不含声音）")
+        .help(media.recording ? "停止并保存录屏" : (media.movieAudio == nil ? "录制画面（无声 MOV）" : "录制画面和手机声音（MOV）"))
     }
 }
 

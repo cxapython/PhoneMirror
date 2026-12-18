@@ -28,6 +28,42 @@ final class GameKeyMappingTests: XCTestCase {
         }
     }
 
+    @MainActor func testIndependentGameProfilesAndEscapeRelease() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let game = MirrorGameMode(scope: "android.example.a", defaults: defaults)
+        game.duplicate(as: "custom")
+        game.layout[.attack] = CGPoint(x: 0.2, y: 0.4)
+        game.save()
+        let restored = MirrorGameMode(scope: "android.example.a", defaults: defaults)
+        XCTAssertEqual(restored.profile, "custom")
+        XCTAssertEqual(restored.layout, game.layout)
+        restored.useScope("android.example.b")
+        XCTAssertEqual(restored.profile, "原神")
+        restored.useScope("android.example.a")
+        XCTAssertEqual(restored.layout, game.layout)
+        XCTAssertEqual(MirrorGameMode(scope: "android.example.b", defaults: defaults).names, ["原神"])
+        XCTAssertEqual(MirrorGameMode(defaults: defaults).names, ["原神"])
+        let sink = Capture()
+        game.attachInput(sink, size: CGSize(width: 1920, height: 1080))
+        for button in [Button.key(13), .leftMouse, .key(49), .key(14), .shift(56)] {
+            XCTAssertTrue(game.handle(try button.event(down: true)))
+        }
+        XCTAssertEqual(sink.last.compactMap { $0 }.count, 5)
+        XCTAssertTrue(game.handle(try Button.key(53).event(down: true)))
+        XCTAssertEqual(game.mode, .idle)
+        XCTAssertEqual(sink.cancellations, 1)
+        XCTAssertFalse(game.handle(try Button.leftMouse.event(down: false)))
+    }
+
+    @MainActor private final class Capture: GameTouchSink {
+        var last = HIDGameInput.Frame()
+        var cancellations = 0
+        func sendGameFrame(_ frame: HIDGameInput.Frame) -> Bool { last = frame; return true }
+        func cancelInput() { cancellations += 1 }
+    }
+
     @MainActor func testLandscapeButtonPackets() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -54,7 +90,7 @@ final class GameKeyMappingTests: XCTestCase {
             (.leftMouse, [layout[.attack]]), (.rightMouse, [layout[.dash]])
         ]
         for right in [true, false] {
-            let game = IOSGameMode()
+            let game = MirrorGameMode()
             let controller = IOSHIDControl()
             try await controller.start(helper: sink, serial: "fixture") { XCTFail("Unexpected helper exit") }
             controller.orientation = right ? .portRight : .portLeft

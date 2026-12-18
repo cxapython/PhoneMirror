@@ -7,6 +7,12 @@ public struct AndroidAppPackage: Identifiable, Sendable, Equatable {
         name.utf8.count <= 255 && name.wholeMatch(of: #/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/#) != nil
     }
 
+    static func focused(in line: String) -> String? {
+        guard let match = line.firstMatch(of: #/mCurrentFocus=Window\{[^}\n]*?\s([a-zA-Z0-9_.]+)\//#) else { return nil }
+        let package = String(match.1)
+        return valid(package) ? package : nil
+    }
+
     static func parse(_ output: String) -> [Self] {
         let packages = output.split(whereSeparator: \.isNewline).compactMap { line -> String? in
             guard line.hasPrefix("package:") else { return nil }

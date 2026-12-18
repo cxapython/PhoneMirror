@@ -31,6 +31,10 @@ final class AndroidMirrorModel: ObservableObject {
     }
     let layer = AVSampleBufferDisplayLayer()
     let media = MirrorMedia()
+    let game: MirrorGameMode
+    private var openingGame: Task<Void, Never>?
+    var preparingGame: Bool { openingGame != nil }
+    @Published private(set) var changingBrightness = false
     let clipboard = MirrorClipboard(limit: 4096)
     private var session: AndroidMirrorSession?
     private let deviceID: Device.ID
@@ -44,6 +48,7 @@ final class AndroidMirrorModel: ObservableObject {
     init(device: Device, app: String?) {
         self.app = app
         deviceID = device.id
+        game = MirrorGameMode(scope: "android.\(device.id).\(app ?? "main")")
         let version = device.systemVersion?.split(separator: ".").first.flatMap { Int($0) }
         canDuplicateAudio = version.map { $0 >= 13 } ?? true
         let data = UserDefaults.standard.data(forKey: "android.video." + device.id)
@@ -83,10 +88,13 @@ final class AndroidMirrorModel: ObservableObject {
                         Self.playingWindows.add(self)
                         if self.wantsAudio && self.peers.isEmpty { self.setAudio(true) }
                     }
+                case .inputReset: self.exitGame()
                 case .inputUnavailable:
                     self.inputAvailable = false
                     self.setInput(false)
-                case .audio(let state): self.audioState = state
+                case .audio(let state):
+                    self.audioState = state
+                    self.media.movieAudio = state == .playing ? self.session?.movieAudio : nil
                 case .ended(let message):
                     if self.size == nil && (self.codec == .h265 || self.profile.encoder != nil) {
                         self.start(device: device, scanner: scanner, codec: .h264, fallback: true)
@@ -134,6 +142,8 @@ final class AndroidMirrorModel: ObservableObject {
     }
 
     func stop(ending: Bool = true) {
+        exitGame()
+        changingBrightness = false
         let wasMirroring = size != nil
         Self.playingWindows.remove(self)
         let others = peers
@@ -175,9 +185,11 @@ final class AndroidMirrorModel: ObservableObject {
 
     @discardableResult func perform(_ action: AndroidKeyboard) -> Bool {
         if action == .toggleAudio { setAudio(!audioEnabled); return true }
+        guard game.mode == .idle else { return false }
         guard inputEnabled else { return false }
         switch action {
         case .toggleAudio: break
+        case .startGame: openGame(edit: false)
         case .toggleTyping: if typing { endTyping() } else { typing = true; inputHint = nil }
         case .endTyping: endTyping()
         case .unsupported: inputHint = "中文和表情请用 ⌘V 粘贴或点击键盘图标。"
@@ -197,7 +209,47 @@ final class AndroidMirrorModel: ObservableObject {
         return sent
     }
 
+    var canPlay: Bool { inputEnabled && (size.map { $0.width > $0.height } ?? false) }
+
+    func openGame(edit: Bool) {
+        guard canPlay, let session, game.mode == .idle, openingGame == nil else { return }
+        endTyping()
+        openingGame = Task { [weak self] in
+            let package = await session.gamePackage()
+            guard !Task.isCancelled, let self else { return }
+            self.openingGame = nil
+            guard self.session === session, self.canPlay, self.game.mode == .idle else { return }
+            self.game.useScope("android.\(self.deviceID).\(package ?? "main")")
+            if edit { self.game.edit(using: session) } else { self.startGame() }
+        }
+    }
+
+    func startGame() {
+        guard canPlay, let size, let session else { return }
+        endTyping()
+        game.start(using: session, size: CGSize(width: size.width, height: size.height))
+    }
+
+    func exitGame(keepEditor: Bool = false) {
+        openingGame?.cancel()
+        openingGame = nil
+        if !keepEditor || game.mode != .editing { game.exit() }
+    }
+
+    func setBrightness(_ percent: Int) {
+        guard let session, inputEnabled, !changingBrightness else { return }
+        changingBrightness = true
+        inputHint = nil
+        Task { [weak self] in
+            let success = (try? await session.setBrightness(percent: percent)) != nil
+            guard let self, self.session === session else { return }
+            self.changingBrightness = false
+            if !success && self.inputEnabled { self.inputHint = "手机未接受亮度设置，熄屏投屏仍可单独使用。" }
+        }
+    }
+
     func setInput(_ enabled: Bool) {
+        if !enabled { exitGame() }
         inputEnabled = enabled && inputAvailable && size != nil
         session?.setManualInput(inputEnabled)
         guard inputEnabled, let session else {
@@ -211,12 +263,12 @@ final class AndroidMirrorModel: ObservableObject {
     }
 
     func beginPointer(_ point: CGPoint, size: AndroidMirrorSize) -> MirrorPointer? {
-        guard inputEnabled, self.size == size else { return nil }
+        guard game.mode == .idle, inputEnabled, self.size == size else { return nil }
         return session?.beginPointer(at: point, displayedSize: size)
     }
 
     func gesture(_ gesture: MirrorGesture, size: AndroidMirrorSize) {
-        guard inputEnabled, self.size == size else { return }
+        guard game.mode == .idle, inputEnabled, self.size == size else { return }
         session?.send(gesture, displayedSize: size)
     }
 
@@ -229,10 +281,11 @@ final class AndroidMirrorModel: ObservableObject {
 
 private final class AndroidPlaybackWindow: MirrorPlaybackWindow {
     weak var model: AndroidMirrorModel?
+    override var allowsWindowShortcuts: Bool { model?.game.mode == .idle }
 
     private func route(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, isKeyWindow, !ignoresMouseEvents, attachedSheet == nil,
-              !(firstResponder is NSTextView), let model,
+              !(firstResponder is NSTextView), let model, model.game.mode == .idle,
               let action = AndroidKeyboard.action(code: event.keyCode, flags: event.modifierFlags,
                                                   characters: event.characters, typing: model.typing) else { return false }
         guard model.inputEnabled || action == .toggleAudio else { return false }
@@ -243,9 +296,11 @@ private final class AndroidPlaybackWindow: MirrorPlaybackWindow {
         route(event) || super.performKeyEquivalent(with: event)
     }
     override func sendEvent(_ event: NSEvent) {
+        if isKeyWindow, attachedSheet == nil, model?.game.handle(event) == true { return }
         if !route(event) { super.sendEvent(event) }
     }
     override func resignKey() {
+        model?.exitGame(keepEditor: true)
         model?.endTyping()
         super.resignKey()
     }
@@ -269,14 +324,15 @@ final class AndroidMirrorWindow: NSObject, ObservableObject, NSWindowDelegate {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.model = model
-        window.onPassThrough = { [weak model] in model?.endTyping() }
+        window.acceptsMouseMovedEvents = true
+        window.onPassThrough = { [weak model] in model?.exitGame(); model?.endTyping() }
         window.clipboard = model.clipboard
         window.title = "\(app ?? "本机实时投屏") · \(device.name)"
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenPrimary]
         window.minSize = NSSize(width: 610, height: 530)
         window.contentView = NSHostingView(rootView: AndroidMirrorView(device: device, scanner: scanner,
-                                                                      model: model, effects: window.effects, controller: self))
+                                                                      model: model, effects: window.effects, controller: self, game: model.game))
         window.delegate = self
         self.window = window
         self.model = model
@@ -293,10 +349,11 @@ final class AndroidMirrorWindow: NSObject, ObservableObject, NSWindowDelegate {
     func close() { window?.performClose(nil) }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
+        model?.exitGame()
         transitioning = true
         window?.effects.setFullScreen(true)
     }
-    func windowWillExitFullScreen(_ notification: Notification) { transitioning = true }
+    func windowWillExitFullScreen(_ notification: Notification) { model?.exitGame(); transitioning = true }
     func windowDidEnterFullScreen(_ notification: Notification) {
         isFullScreen = true
         transitioning = false
@@ -325,6 +382,7 @@ private struct AndroidMirrorView: View {
     @ObservedObject var model: AndroidMirrorModel
     @ObservedObject var effects: MirrorWindowEffects
     @ObservedObject var controller: AndroidMirrorWindow
+    @ObservedObject var game: MirrorGameMode
     @State private var recording = false
     @State private var showVideo = false
     @State private var showFiles = false
@@ -338,7 +396,7 @@ private struct AndroidMirrorView: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             VStack(alignment: .leading, spacing: 10) {
-                if !controller.isFullScreen {
+                if !controller.isFullScreen && game.mode == .idle {
                     HStack {
                         Text("\(model.app ?? "本机实时投屏") · \(device.name)").font(.title2.bold()).lineLimit(1)
                         Spacer()
@@ -383,11 +441,18 @@ private struct AndroidMirrorView: View {
                                 .padding(8).allowsHitTesting(false)
                         }
                     }
-                if !controller.isFullScreen { controls }
+                    .overlay(alignment: .top) {
+                        if game.mode == .playing {
+                            Text("\(game.profile)  ·  Esc 释放鼠标").font(.caption).foregroundStyle(.white)
+                                .padding(6).background(.black.opacity(0.55), in: Capsule()).padding(6).allowsHitTesting(false)
+                        }
+                    }
+                if game.mode == .editing { GameEditorBar(game: game, start: startGame) }
+                else if !controller.isFullScreen && game.mode == .idle { controls }
             }
             .padding(controller.isFullScreen ? 0 : 20)
 
-            if controller.isFullScreen { floatingMenu }
+            if controller.isFullScreen && game.mode == .idle { floatingMenu }
         }
         .background { if controller.isFullScreen { Color.black.ignoresSafeArea() } }
         .frame(minWidth: 610, idealWidth: 720, minHeight: 530, idealHeight: 690)
@@ -398,8 +463,13 @@ private struct AndroidMirrorView: View {
                 model.start(device: device, scanner: scanner, settings: $0)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            model.exitGame(keepEditor: true)
+        }
+        .onDisappear { model.exitGame() }
         .onExitCommand {
-            if model.typing { model.endTyping() }
+            if game.mode != .idle || model.preparingGame { model.exitGame() }
+            else if model.typing { model.endTyping() }
             else if showsMenu { showsMenu = false }
             else if controller.isFullScreen { controller.toggleFullScreen() }
             else if !controller.transitioning { controller.close() }
@@ -478,6 +548,28 @@ private struct AndroidMirrorView: View {
         .coordinateSpace(name: "mirrorOverlay")
     }
 
+    private func startGame() {
+        guard controller.window?.isKeyWindow == true, !controller.transitioning else { return }
+        model.startGame()
+    }
+
+    private var gameButtons: some View {
+        HStack(spacing: 5) {
+            Button {
+                showsMenu = false
+                model.openGame(edit: true)
+            } label: { Label("游戏模式", systemImage: "gamecontroller") }
+            .accessibilityIdentifier("androidGameEditor")
+            Button {
+                showsMenu = false
+                model.openGame(edit: false)
+            } label: { Image(systemName: "play.fill") }
+            .accessibilityLabel("开始游戏").help("开始游戏（⌥G），按 Esc 释放鼠标")
+        }
+        .disabled(!model.canPlay || controller.transitioning)
+        .help("横屏并开启鼠标控制后，编辑游戏键位或使用已保存的布局。")
+    }
+
     private var extraControls: some View {
         HStack {
             Button { model.perform(.toggleTyping) } label: {
@@ -502,6 +594,11 @@ private struct AndroidMirrorView: View {
                     Button("通知栏   ⌥N") { model.perform(.send(.notifications)) }
                     Button("快捷设置   ⌥Q") { model.perform(.send(.quickSettings)) }
                     Button("收起面板") { model.perform(.send(.collapse)) }
+                    Menu("手机亮度") {
+                        ForEach([5, 15, 30, 50, 75, 100], id: \.self) { percent in
+                            Button("\(percent)%") { model.setBrightness(percent) }
+                        }
+                    }.disabled(model.changingBrightness || model.displayOffRequested)
                     Button("旋转手机屏幕   ⌥R") { model.perform(.send(.rotate)) }
                     Divider()
                     Button(model.displayOffRequested ? "恢复手机屏幕   ⌥D" : "熄屏投屏   ⌥D") { model.perform(.toggleDisplay) }
@@ -523,6 +620,7 @@ private struct AndroidMirrorView: View {
                 MirrorClipboardMenu(clipboard: model.clipboard).disabled(!model.inputEnabled)
             }
             extraControls
+            gameButtons
             audioSwitch
             audioError
             Toggle("允许鼠标控制", isOn: Binding(get: { model.inputEnabled }, set: { model.setInput($0) }))
@@ -598,6 +696,7 @@ private struct AndroidMirrorView: View {
                     MirrorFrameRate(media: model.media)
                     Text(verbatim: "\(size.width) × \(size.height)").monospacedDigit().accessibilityLabel(Text(verbatim: "实时画面 \(size.width) × \(size.height)"))
                 }
+                gameButtons
                 Spacer()
                 Text(model.inputAvailable ? (model.inputEnabled ? "实时拖动 · 滚轮滑动 · 捏合或 ⌘+滚轮缩放" : "默认仅观看") : "控制通道已断开，可继续观看")
             }.font(.caption).foregroundStyle(.secondary)
@@ -611,10 +710,15 @@ private struct AndroidMirrorView: View {
                 if let size = model.size {
                     let xScale = geometry.size.width / CGFloat(size.width)
                     let yScale = geometry.size.height / CGFloat(size.height)
-                    let fills = controller.isFullScreen && landscape && fillLandscape
+                    let fills = controller.isFullScreen && landscape && fillLandscape && game.mode == .idle
                     let scale = fills ? max(xScale, yScale) : min(xScale, yScale)
                     let displayed = CGSize(width: CGFloat(size.width) * scale, height: CGFloat(size.height) * scale)
                     picture(size: size, displayed: displayed)
+                        .overlay {
+                            if game.mode == .editing {
+                                GameLayoutOverlay(game: game, picture: CGSize(width: size.width, height: size.height))
+                            }
+                        }
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
                 } else if model.waitingForUSB {
@@ -635,7 +739,7 @@ private struct AndroidMirrorView: View {
 
     private func picture(size: AndroidMirrorSize, displayed: CGSize) -> some View {
         MirrorGestureSurface(layer: model.layer, source: CGSize(width: size.width, height: size.height),
-                             controlEnabled: model.inputEnabled && !effects.appearance.ignoresMouse && !controller.transitioning,
+                             controlEnabled: game.mode == .idle && model.inputEnabled && !effects.appearance.ignoresMouse && !controller.transitioning,
                              beginPointer: { model.beginPointer($0, size: size) },
                              onGesture: { gesture, _ in model.gesture(gesture, size: size) })
         .frame(width: displayed.width, height: displayed.height)

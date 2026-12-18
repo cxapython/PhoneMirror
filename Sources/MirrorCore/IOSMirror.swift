@@ -2,7 +2,7 @@ import AVFoundation
 import CoreMediaIO
 import Foundation
 
-public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     public enum Event {
         /// The callback runs on the capture queue. Consume or drop the frame promptly.
         case frame(CMSampleBuffer, width: Int, height: Int)
@@ -24,6 +24,8 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
     private let serial: String
     private let callback: @Sendable (Event) -> Void
     private var discovery: AVCaptureDevice.DiscoverySession?
+    private let audioTap = MirrorMovieAudio()
+    private var audioOutput: AVCaptureAudioDataOutput?
     private var audioPreview: AVCaptureAudioPreviewOutput?
     private var observers: [NSObjectProtocol] = []
     private var stopped = false
@@ -139,6 +141,7 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
     }
 
     public func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if output === audioOutput { audioTap.offer(sample); return }
         guard !stopped, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         receivedFrame = true
         sample.markForImmediateDisplay()
@@ -149,16 +152,24 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
         queue.async { self.finish(message) }
     }
 
-    public func setAudioPlayback(_ enabled: Bool) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    public func setAudioPlayback(_ enabled: Bool) async throws -> MirrorMovieAudio? {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MirrorMovieAudio?, Error>) in
             queue.async {
-                continuation.resume(with: Result { try self.updateAudioPlayback(enabled) })
+                continuation.resume(with: Result {
+                    try self.updateAudioPlayback(enabled)
+                    return self.audioOutput == nil ? nil : self.audioTap
+                })
             }
         }
     }
 
     private func updateAudioPlayback(_ enabled: Bool) throws {
         guard enabled else {
+            if let audioOutput {
+                audioOutput.setSampleBufferDelegate(nil, queue: nil)
+                capture.removeOutput(audioOutput)
+                self.audioOutput = nil
+            }
             if let audioPreview {
                 audioPreview.volume = 0
                 capture.removeOutput(audioPreview)
@@ -184,6 +195,17 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
             throw CommandError.failed("这台 iPhone 没有提供可播放的 USB 音频，画面仍可使用。")
         }
         audioPreview = preview
+        // Only the selected phone's muxed input is in this session. If macOS
+        // cannot add a second output, preserve preview and record video only.
+        let output = AVCaptureAudioDataOutput()
+        output.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Int(MirrorMovieAudio.rate),
+            AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false]
+        guard capture.canAddOutput(output) else { return }
+        capture.addOutput(output)
+        guard output.connection(with: .audio) != nil else { capture.removeOutput(output); return }
+        audioOutput = output
+        output.setSampleBufferDelegate(self, queue: queue)
     }
 
     public func stop() {
@@ -207,6 +229,8 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
         for output in capture.outputs {
             (output as? AVCaptureVideoDataOutput)?.setSampleBufferDelegate(nil, queue: nil)
         }
+        audioOutput?.setSampleBufferDelegate(nil, queue: nil)
+        audioOutput = nil
         if capture.isRunning { capture.stopRunning() }
         for input in capture.inputs { capture.removeInput(input) }
         for output in capture.outputs { capture.removeOutput(output) }

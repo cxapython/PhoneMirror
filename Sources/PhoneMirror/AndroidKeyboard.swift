@@ -5,7 +5,7 @@ import MirrorCore
 /// Only the focused mirror routes events here. Mac clipboard, window and menu
 /// shortcuts are deliberately left to MirrorPlaybackWindow and AppKit.
 enum AndroidKeyboard: Equatable {
-    case toggleTyping, endTyping, toggleAudio, toggleDisplay, unsupported
+    case toggleTyping, endTyping, toggleAudio, toggleDisplay, startGame, unsupported
     case send(AndroidControl)
 
     static func action(code: UInt16, flags: NSEvent.ModifierFlags, characters: String?, typing: Bool) -> Self? {
@@ -13,6 +13,7 @@ enum AndroidKeyboard: Equatable {
         let mods = flags.intersection([.command, .option, .shift, .control])
         if mods == .option {
             switch key {
+            case kVK_ANSI_G: return .startGame
             case kVK_ANSI_K: return .toggleTyping
             case kVK_ANSI_M: return .toggleAudio
             case kVK_ANSI_D: return .toggleDisplay

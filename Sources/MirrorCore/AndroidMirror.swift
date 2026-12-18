@@ -8,7 +8,7 @@ public enum AndroidMirrorAudioState: Equatable, Sendable {
 
 public enum AndroidMirrorEvent {
     case frame(CMSampleBuffer, AndroidMirrorSize, keyFrame: Bool)
-    case inputUnavailable
+    case inputReset, inputUnavailable
     case audio(AndroidMirrorAudioState)
     case ended(String)
 }
@@ -60,6 +60,7 @@ extension DeviceScanner {
 
 /// One main mirror and one window per application on each device. Stopped sessions never replay input.
 public final class AndroidMirrorSession: @unchecked Sendable {
+    public let movieAudio = MirrorMovieAudio()
     static let version = "5.1"
     static let serverName = "scrcpy-server-v\(version)"
     static let checksum = "7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739"
@@ -100,6 +101,7 @@ public final class AndroidMirrorSession: @unchecked Sendable {
     private var pendingCommands = 0
     private var displayOff = false // inputQueue only, after a successful socket write
     private var inputEpoch = 0
+    private var gameTouches = AndroidGameTouches() // inputQueue only
 
     fileprivate init(adb: String, serial: String, deviceID: Device.ID, video: [String], codec: MirrorVideoCodec, app: String?, server: URL,
                      onEvent: @escaping @MainActor (AndroidMirrorEvent) -> Void) {
@@ -237,6 +239,7 @@ public final class AndroidMirrorSession: @unchecked Sendable {
         }
         if let restore {
             inputQueue.async { [self] in
+                releaseGameTouches(restore)
                 guard displayOff, let packet = MirrorInput.command(.display(on: true)) else { return }
                 do { try restore.write(packet); displayOff = false }
                 catch { failControl(restore) }
@@ -325,6 +328,60 @@ public final class AndroidMirrorSession: @unchecked Sendable {
             }
         }
         return true
+    }
+
+    /// Only look up the foreground package when the user enters game mode.
+    public func gamePackage() async -> String? {
+        if let app { return app }
+        let query = "dumpsys window | grep 'mCurrentFocus=' | head -1"
+        guard !isStopped, let line = try? adbCommand(["shell", query], timeout: 1.5).text else { return nil }
+        return AndroidAppPackage.focused(in: line)
+    }
+
+    public func setBrightness(percent: Int) async throws {
+        guard app == nil, (5...100).contains(percent), lock.withLock({ acceptingInput && !stopped }) else {
+            throw CommandError.failed("请先在主屏投屏窗口开启控制。")
+        }
+        let value = String(Double(percent) / 100)
+        let output = try adbCommand(["shell", "cmd", "display", "set-brightness", value], timeout: 2)
+        guard output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && output.stderr.isEmpty else {
+            throw CommandError.failed("设备不支持亮度调节。")
+        }
+    }
+
+    /// Queue complete snapshots on the same writer as normal input. Reject a
+    /// backed-up stream instead of silently dropping key-up or replaying a turn.
+    public func sendGameFrame(_ frame: HIDGameInput.Frame) -> Bool {
+        let task = lock.withLock { () -> (MirrorSocket, AndroidMirrorSize, Int)? in
+            guard !stopped, acceptingInput, !sendingInput, pendingCommands < 12,
+                  let control, let size = currentSize, size.width > size.height else { return nil }
+            pendingCommands += 1
+            return (control, size, inputEpoch)
+        }
+        guard let (socket, size, epoch) = task else { return false }
+        inputQueue.async { [self] in
+            defer { lock.withLock { pendingCommands -= 1 } }
+            guard lock.withLock({ !stopped && acceptingInput && inputEpoch == epoch && control === socket }) else { return }
+            guard let data = gameTouches.update(frame, size: size) else { failControl(socket); return }
+            if !data.isEmpty {
+                do { try socket.write(data) } catch { failControl(socket) }
+            }
+        }
+        return true
+    }
+
+    public func cancelInput() {
+        let socket = lock.withLock { () -> MirrorSocket? in
+            inputEpoch += 1
+            return control
+        }
+        if let socket { inputQueue.async { [self] in releaseGameTouches(socket) } }
+    }
+
+    private func releaseGameTouches(_ socket: MirrorSocket) {
+        let bytes = gameTouches.release()
+        guard !bytes.isEmpty else { return }
+        do { try socket.write(bytes) } catch { failControl(socket) }
     }
 
     /// Hold a single writer slot from mouse-down through release. Slow sockets never queue stale moves.
@@ -426,7 +483,10 @@ public final class AndroidMirrorSession: @unchecked Sendable {
         // Mute as soon as the audio server exits, before ADB file/forward cleanup.
         defer { if !video { muteIfRequested() } }
         defer {
-            if process.isRunning {
+            // Let the controller consume the final lifts and EOF before
+            // terminating the shell that owns the remote process.
+            let didExit = video && process.isRunning && finished.wait(timeout: .now() + 0.15) == .success
+            if !didExit && process.isRunning {
                 process.terminate()
                 if finished.wait(timeout: .now() + 0.6) == .timedOut, process.isRunning {
                     _ = Darwin.kill(process.processIdentifier, SIGKILL)
@@ -474,7 +534,9 @@ public final class AndroidMirrorSession: @unchecked Sendable {
             while true {
                 let timeout = first ? deadline : nil
                 let length = try MirrorAudioPCM.packetLength(socket.read(12, deadline: timeout, active: active))
-                try player.enqueue(socket.read(length, deadline: timeout, active: active))
+                let pcm = try socket.read(length, deadline: timeout, active: active)
+                try player.enqueue(pcm)
+                movieAudio.offer(pcm)
                 if first {
                     first = false
                     DispatchQueue.main.async {
@@ -490,8 +552,9 @@ public final class AndroidMirrorSession: @unchecked Sendable {
     private func streamVideo(_ video: MirrorSocket, port: UInt16, deadline: TimeInterval) throws {
         let input = try MirrorSocket(port: port, deadline: min(deadline, MirrorSocket.now + 1.5))
         defer {
-            input.shutdown()
             lock.withLock { control = nil; currentSize = nil; inputEpoch += 1 }
+            inputQueue.sync { releaseGameTouches(input) }
+            input.shutdown()
         }
         try requireActive()
         if let app {
@@ -510,10 +573,14 @@ public final class AndroidMirrorSession: @unchecked Sendable {
             let packet = try MirrorPacket.parse(video.read(12, deadline: timeout, active: requireActive))
             switch packet {
             case .session(let size):
+                lock.withLock { currentSize = nil; inputEpoch += 1 }
+                if videoSize != nil {
+                    inputQueue.async { [self] in releaseGameTouches(input) }
+                    emit(.inputReset)
+                }
                 videoSize = size
                 parser = MirrorAnnexB(codec: codec)
                 decoder = MirrorPixelDecoder()
-                lock.withLock { currentSize = nil; inputEpoch += 1 }
             case let .frame(length, pts, config, key):
                 guard let videoSize else { throw MirrorError.protocolError }
                 let data = try video.read(length, deadline: timeout, active: requireActive)

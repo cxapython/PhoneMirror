@@ -3,28 +3,49 @@ import MirrorCore
 import AVFoundation
 import SwiftUI
 
-/// Owned by a single USB mirror. Only its key window forwards local events.
 @MainActor
-final class IOSGameMode: ObservableObject {
+protocol GameTouchSink: AnyObject {
+    func sendGameFrame(_ frame: HIDGameInput.Frame) -> Bool
+    func cancelInput()
+}
+
+extension IOSHIDControl: GameTouchSink {}
+extension AndroidMirrorSession: GameTouchSink {}
+
+/// Owned by one mirror. Only its key window forwards local events.
+@MainActor
+final class MirrorGameMode: ObservableObject {
     enum Mode { case idle, editing, playing }
     @Published private(set) var mode = Mode.idle
     @Published var layout = HIDGameLayout()
     @Published private(set) var profile = "原神"
     @Published private(set) var names = ["原神"]
     @Published private(set) var message: String?
-    private weak var hid: IOSHIDControl?
+    private weak var sink: (any GameTouchSink)?
     private var input: HIDGameInput?
     private var ticker: Task<Void, Never>?
     private var delta = CGPoint.zero
     private var scroll: CGFloat = 0
     private var liftAt: ContinuousClock.Instant?
-    private let defaults = UserDefaults.standard
-    private let layoutsKey = "mirror.hid.game.layouts.v1"
-    private let lastKey = "mirror.hid.game.last"
+    private let defaults: UserDefaults
+    private var scope: String
+    private var layoutsKey: String { "mirror.\(scope).game.layouts.v1" }
+    private var lastKey: String { "mirror.\(scope).game.last" }
+    private var cursorLocked = false
 
     private var profiles: [String: Data] { defaults.dictionary(forKey: layoutsKey) as? [String: Data] ?? [:] }
 
-    init() { load(defaults.string(forKey: lastKey) ?? "原神") }
+    init(scope: String = "hid", defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.scope = scope
+        load(defaults.string(forKey: lastKey) ?? "原神")
+    }
+
+    func useScope(_ scope: String) {
+        guard mode == .idle, self.scope != scope else { return }
+        self.scope = scope
+        load(defaults.string(forKey: lastKey) ?? "原神")
+    }
 
     private func load(_ name: String) {
         names = Set(profiles.keys).union(["原神"]).sorted()
@@ -56,14 +77,14 @@ final class IOSGameMode: ObservableObject {
         save()
     }
 
-    func edit(using controller: IOSHIDControl) {
+    func edit(using controller: any GameTouchSink) {
         guard mode == .idle else { return }
         controller.cancelInput()
         load(profile)
         mode = .editing
     }
 
-    func start(using controller: IOSHIDControl, size: CGSize) {
+    func start(using controller: any GameTouchSink, size: CGSize) {
         guard mode != .playing, size.width > size.height, NSApp.isActive else { return }
         if mode == .editing { save() } else { load(profile) }
         controller.cancelInput()
@@ -72,6 +93,7 @@ final class IOSGameMode: ObservableObject {
             message = "鼠标未锁定，请回到投屏窗口重试。"
             return
         }
+        cursorLocked = true
         NSCursor.hide()
         attachInput(controller, size: size)
         ticker = Task { [weak self] in
@@ -84,8 +106,8 @@ final class IOSGameMode: ObservableObject {
     }
 
     // Keep event routing independent of AppKit cursor capture and the motion timer.
-    func attachInput(_ controller: IOSHIDControl, size: CGSize) {
-        hid = controller
+    func attachInput(_ controller: any GameTouchSink, size: CGSize) {
+        sink = controller
         input = HIDGameInput(layout: layout, picture: size)
         mode = .playing
     }
@@ -106,11 +128,14 @@ final class IOSGameMode: ObservableObject {
         ticker?.cancel()
         ticker = nil
         if mode == .playing {
-            CGAssociateMouseAndMouseCursorPosition(1)
-            NSCursor.unhide()
-            hid?.cancelInput()
+            if cursorLocked {
+                CGAssociateMouseAndMouseCursorPosition(1)
+                NSCursor.unhide()
+                cursorLocked = false
+            }
+            sink?.cancelInput()
         }
-        hid = nil
+        sink = nil
         input = nil
         liftAt = nil
         delta = .zero
@@ -120,7 +145,7 @@ final class IOSGameMode: ObservableObject {
 
     private func deliver(_ frames: [HIDGameInput.Frame]) {
         for frame in frames {
-            guard hid?.sendGameFrame(frame) == true else { exit(); return }
+            guard sink?.sendGameFrame(frame) == true else { exit(); return }
         }
     }
 
@@ -187,7 +212,7 @@ final class IOSGameMode: ObservableObject {
 /// The overlay and the event surface use the same aspect-fit rectangle. Black
 /// bars never become part of the saved control coordinates.
 struct GameLayoutOverlay: View {
-    @ObservedObject var game: IOSGameMode
+    @ObservedObject var game: MirrorGameMode
     let picture: CGSize
     @State private var moving: HIDGameLayout.Target?
 
@@ -227,7 +252,7 @@ struct GameLayoutOverlay: View {
 }
 
 struct GameEditorBar: View {
-    @ObservedObject var game: IOSGameMode
+    @ObservedObject var game: MirrorGameMode
     let start: () -> Void
     @State private var adding = false
     @State private var name = ""
