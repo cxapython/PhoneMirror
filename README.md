@@ -205,9 +205,18 @@ Wi-Fi 投屏和 USB 指定非零码率时使用 CoreDevice，只提供免签 HID
 
 **适用于 Android（USB / Wi-Fi）及 iPhone 免签 HID 控制。** 把按键标记拖到游戏按钮上，键盘和鼠标就能在对应位置模拟触摸。
 
-![原神预设的触点位置示意：左侧 WASD 摇杆，中间偏右为视角，右侧为技能、普攻及切换角色](docs/images/game-layout.svg)
+[![iPhone《原神》实机画面叠加 PhoneMirror 默认键位：左侧 WASD 移动，右侧转视角、攻击、施放技能和切换角色](docs/images/genshin-iphone-keymap.jpg)](docs/images/genshin-iphone-keymap.jpg)
 
-*上图为通用布局示意。iPhone 预设针对《原神》单独校准了触点。按键点击固定的屏幕位置，不会自动识别角色、技能或交互对象。*
+*iPhone《原神》实机画面 · PhoneMirror 0.5.19 默认键位 · 点击图片查看大图*
+
+<details>
+<summary>查看通用键位示意图</summary>
+
+![通用横屏键位布局：左侧为摇杆，右侧为视角、战斗和切人键](docs/images/game-layout.svg)
+
+</details>
+
+键位对应固定的屏幕位置，不会自动识别角色、技能或交互对象。初次使用时，先检查标记是否对准游戏按钮。
 
 1. **切到横屏。** Android 请先进入游戏横屏画面；iPhone 方向默认自动识别。显示「暂用」时沿用上次横屏方向，首次默认朝右；若点击落在对角，可手动指定「充电口朝左」或「充电口朝右」。
 2. **对齐键位。** 开启鼠标控制，点「游戏模式」。将 `WASD` 放到摇杆中心，「视角」放在空白处，其余标记对准游戏按钮。可微调摇杆半径和视角灵敏度。
