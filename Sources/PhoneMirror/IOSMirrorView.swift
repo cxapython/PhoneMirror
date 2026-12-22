@@ -55,6 +55,8 @@ final class IOSMirrorModel: ObservableObject {
     let media = MirrorMedia()
     private var session: IOSMirrorSession?
     private var wantsAudio = true
+    @Published private(set) var macOnly = true
+    private var requestedLowering = false
     private var deviceID: Device.ID?
     private static let playingWindows = NSHashTable<IOSMirrorModel>.weakObjects()
     private var streaming: IOSHIDControl?
@@ -62,15 +64,28 @@ final class IOSMirrorModel: ObservableObject {
     private var firstFrameTimeout: Task<Void, Never>?
     private(set) var wireless = false
     @Published private(set) var settings = IOSVideoSettings()
-    var coreVideo: Bool { wireless || settings.bitrate > 0 }
+    @Published private(set) var reconnectingUSB = false
+    @Published private(set) var alternateUSB = false
+    var coreVideo: Bool { wireless || alternateUSB || settings.bitrate > 0 }
+    func switchUSB(_ device: Device) {
+        guard !wireless, !media.recording else { return }
+        alternateUSB.toggle()
+        start(device)
+    }
     func apply(_ value: IOSVideoSettings, to device: Device) {
         guard !media.recording else { return }
+        alternateUSB = false
         UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: "ios.video." + device.id)
         start(device)
     }
     func press(_ action: IOSDeviceButton) {
         guard controlEnabled, let hid, game.mode == .idle else { return }
         hid.cancelInput(); controlError = nil
+        if wireless && (action == .volumeUp || action == .volumeDown) {
+            // An explicit volume key takes priority over this session's automation.
+            streaming?.streamAudio.whenAudible(nil)
+            requestedLowering = false
+        }
         if action == .power { endTyping() }
         if action == .softwareKeyboard && !typing { toggleTyping() }
         if !hid.press(action) { controlError = "系统按键发送失败。" }
@@ -83,7 +98,11 @@ final class IOSMirrorModel: ObservableObject {
     private var attempt: Task<Void, Never>?
     private var revision = 0
     private var pendingRelease: Task<Void, Never>?
-    @Published var useHID = false { didSet { controlError = nil; repairOption = nil; streamConflict = nil } }
+    private enum ControlRoute { case automatic, hidFailed, wdaOnly, wdaFallback }
+    @Published private var route = ControlRoute.automatic
+    var useHID: Bool { route == .automatic || route == .hidFailed }
+    var showsWDA: Bool { !coreVideo && route != .automatic }
+
     @Published private(set) var repairOption: IOSDeveloperImage?
     @Published private(set) var streamConflict: IOSHIDStreamConflict?
     @Published private(set) var releasingStream = false
@@ -128,21 +147,25 @@ final class IOSMirrorModel: ObservableObject {
         game.resetAfterRotation(size: frameSize)
     }
 
+    // A shared CoreDevice stream can carry keyboard reports without granting pointer control.
+    private var keyboardHID: IOSHIDControl? { hid ?? streaming }
+    var canType: Bool { keyboardHID != nil && frameSize != nil }
+
     func endTyping() {
         clipboard.cancelQueuedAction()
         pasteOnReady = false
-        if typing { hid?.endKeyboard() }
+        if typing { keyboardHID?.endKeyboard() }
         typing = false
         keyboard = IOSKeyboard()
     }
 
     func toggleTyping() {
-        guard game.mode == .idle, controlEnabled, hid != nil else { return }
+        guard game.mode == .idle, keyboardHID != nil else { return }
         if typing { endTyping() } else { typing = true; controlError = nil }
     }
 
     func handleKeyboard(_ event: NSEvent) -> Bool {
-        guard typing, game.mode == .idle, let hid,
+        guard typing, game.mode == .idle, let hid = keyboardHID,
               event.type == .keyDown || event.type == .keyUp || event.type == .flagsChanged else { return false }
         if event.type == .keyDown {
             if event.keyCode == 53 { endTyping(); return true }
@@ -186,6 +209,7 @@ final class IOSMirrorModel: ObservableObject {
         case .brightnessError:
             changingBrightness = false
             controlError = "iPhone 未完成调光，请检查手机亮度。"
+        case .volumeError: audioError = "未能自动调整 iPhone 音量，请手动调节。"
         case .buttonError: controlError = "iPhone 未接受系统按键。"
         case .keyboardError:
             endTyping()
@@ -217,16 +241,22 @@ final class IOSMirrorModel: ObservableObject {
         layer.backgroundColor = NSColor.black.cgColor
     }
 
-    func start(_ device: Device, wireless: Bool? = nil, releasing: IOSHIDStreamConflict? = nil) {
+    func start(_ device: Device, wireless: Bool? = nil, releasing: IOSHIDStreamConflict? = nil,
+               retryingUSB: Bool = false) {
         guard releasing == nil || (wireless == nil && videoStreamConflict == releasing) else { return }
+        // Only carry an already enabled HID session across a same-device USB fallback.
+        let resumeHID = (alternateUSB || retryingUSB) && wireless != true && self.deviceID == device.id.lowercased()
+            && controlEnabled && hid != nil && !self.wireless
         let previous = stop(ending: false)
         deviceID = device.id.lowercased()
         if let wireless { self.wireless = wireless }
+        if self.wireless { macOnly = !UserDefaults.standard.bool(forKey: "ios.dualAudio." + device.id.lowercased()) }
         let data = UserDefaults.standard.data(forKey: "ios.video." + device.id)
         settings = data.flatMap { try? JSONDecoder().decode(IOSVideoSettings.self, from: $0) } ?? IOSVideoSettings()
         media.recordingMbps = settings.bitrate
-        if coreVideo { useHID = true }
+        route = coreVideo || IOSHIDControl.supportsVersion(device) ? .automatic : .wdaOnly
         let advanced = coreVideo
+        reconnectingUSB = retryingUSB
         releasingVideoStream = advanced && releasing != nil
         let filter = IOSVideoFilter(settings)
         failure = nil
@@ -234,6 +264,7 @@ final class IOSMirrorModel: ObservableObject {
         let expected = revision
         attempt = Task { [weak self] in
             await previous?.value
+            if retryingUSB { try? await Task.sleep(for: .milliseconds(650)) }
             guard !Task.isCancelled else { return }
             if !advanced && AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
                 _ = await AVCaptureDevice.requestAccess(for: .video)
@@ -242,6 +273,16 @@ final class IOSMirrorModel: ObservableObject {
             let frames = IOSMirrorFrames { [weak self] sample, width, height in
                 guard let self, self.revision == expected else { return }
                 self.display(sample, width: width, height: height)
+            }
+            // Exiting native capture can reconfigure the USB interface several
+            // seconds later. Retry once, never replaying a release confirmation.
+            let ended: @MainActor @Sendable (String) -> Void = { [weak self] message in
+                guard let self, self.revision == expected else { return }
+                if advanced && !self.wireless && !retryingUSB && self.frameSize != nil && !self.media.recording {
+                    self.start(device, retryingUSB: true)
+                } else {
+                    self.fail(message)
+                }
             }
             let callback: @Sendable (IOSMirrorSession.Event) -> Void = { [weak self] event in
                 switch event {
@@ -257,36 +298,52 @@ final class IOSMirrorModel: ObservableObject {
                         }
                     }
                 case .ended(let message):
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.revision == expected else { return }
-                        self.fail(message)
-                    }
+                    DispatchQueue.main.async { ended(message) }
                 }
             }
             do {
                 if advanced {
                     let controller = IOSHIDControl()
-                    let ended: @MainActor () -> Void = { [weak self] in
-                        guard let self, self.revision == expected else { return }
-                        self.fail("iPhone 屏幕连接已断开，请检查设备和网络。")
+                    let onExit: @MainActor () -> Void = {
+                        ended("iPhone 屏幕连接已断开，请检查设备和网络。")
                     }
                     if self.wireless {
                         try await controller.mirrorWiFi(device, settings: self.settings, releasing: releasing,
-                                                        video: callback, onExit: ended)
+                                                        video: callback, onExit: onExit)
                     } else {
                         try await controller.mirrorUSB(device, settings: self.settings, releasing: releasing,
-                                                        video: callback, onExit: ended)
+                                                        video: callback, onExit: onExit)
                     }
                     guard self.revision == expected else { await controller.disconnect(); return }
                     self.releasingVideoStream = false
                     self.attachStream(controller, filter: filter)
+                    if resumeHID { self.attachHID(controller) }
                     self.firstFrameTimeout = Task { [weak self] in
                         try? await Task.sleep(for: .seconds(10))
                         guard !Task.isCancelled, let self, self.revision == expected, self.frameSize == nil else { return }
                         self.fail("未收到可解码的 HEVC 画面。请检查手机，或恢复默认画质后使用 USB。")
                     }
                 } else {
-                    self.session = try IOSMirrorSession.start(device: device, callback: callback)
+                    self.session = try IOSMirrorSession.start(device: device, reconnecting: { [weak self] in
+                        DispatchQueue.main.async {
+                            guard let self, self.revision == expected else { return }
+                            // Do not run a second USB capture next to a working HID
+                            // stream. Use one CoreDevice session for both instead.
+                            if self.controlEnabled, self.hid != nil, !self.media.recording {
+                                self.switchUSB(device)
+                                return
+                            }
+                            self.controlError = nil
+                            self.reconnectingUSB = true
+                            self.cancelHIDInput()
+                            self.game.exit()
+                            self.endTyping()
+                            self.layer.clearMirrorImage()
+                            self.frameSize = nil
+                            self.audioEnabled = false
+                            self.media.movieAudio = nil
+                        }
+                    }, callback: callback)
                 }
             } catch {
                 guard self.revision == expected else { return }
@@ -305,8 +362,9 @@ final class IOSMirrorModel: ObservableObject {
         renderer.enqueue(sample)
         media.display(sample)
         let firstFrame = frameSize == nil
+        if firstFrame { reconnectingUSB = false }
         updateFrameSize(CGSize(width: width, height: height))
-        if firstFrame && wantsAudio && !coreVideo { setAudio(true) }
+        if firstFrame && wantsAudio { setAudio(true) }
     }
 
     func updateFrameSize(_ size: CGSize) {
@@ -323,7 +381,8 @@ final class IOSMirrorModel: ObservableObject {
     }
 
     private func fail(_ message: String, conflict: IOSHIDStreamConflict? = nil) {
-        stop()
+        stop(ending: false)
+        controlError = nil
         failure = message
         videoStreamConflict = conflict
     }
@@ -331,12 +390,16 @@ final class IOSMirrorModel: ObservableObject {
     @discardableResult
     func stop(ending: Bool = true) -> Task<Void, Never>? {
         Self.playingWindows.remove(self)
-        // Read-only mirrors must stay read-only. Pause is idempotent; volume
-        // keys can adjust the ringer instead of the media stream on iPhone.
+        // Pause remains opt-in via mouse control. Wi-Fi playback manages volume separately.
         let pause = ending && frameSize != nil && hid != nil &&
             !Self.playingWindows.allObjects.contains { $0.deviceID == deviceID }
         if pause { _ = hid?.press(.pauseMedia) }
+        reconnectingUSB = false
         firstFrameTimeout?.cancel(); firstFrameTimeout = nil
+        endTyping()
+        streaming?.streamAudio.stop()
+        // On EOF the Wi-Fi helper restores only steps it actually sent.
+        requestedLowering = false
         let remote = streaming
         let attached = remote != nil && remote === hid
         streaming = nil
@@ -374,8 +437,52 @@ final class IOSMirrorModel: ObservableObject {
         return pendingRelease
     }
 
+    func setMacOnly(_ enabled: Bool) {
+        guard wireless, macOnly != enabled else { return }
+        macOnly = enabled
+        if let deviceID { UserDefaults.standard.set(!enabled, forKey: "ios.dualAudio." + deviceID) }
+        if audioEnabled, let streaming {
+            audioError = nil
+            updateVolumeRoute(streaming)
+        }
+    }
+
+    private func updateVolumeRoute(_ controller: IOSHIDControl) {
+        guard wireless else { return }
+        guard audioEnabled && macOnly else {
+            controller.streamAudio.whenAudible(nil)
+            if requestedLowering && !controller.setMacOnly(false) {
+                audioError = "未能恢复 iPhone 音量，请手动调节。"
+            }
+            requestedLowering = false
+            return
+        }
+        controller.streamAudio.whenAudible { [weak self, weak controller] in
+            guard let self, let controller, self.streaming === controller,
+                  self.audioEnabled, self.macOnly, !self.requestedLowering else { return }
+            self.requestedLowering = controller.setMacOnly(true)
+            if !self.requestedLowering { self.audioError = "无法调低 iPhone 音量，请手动调节。" }
+        }
+    }
+
     func setAudio(_ enabled: Bool) {
-        guard frameSize != nil, session != nil, !audioBusy, audioEnabled != enabled else { return }
+        guard frameSize != nil, !audioBusy, audioEnabled != enabled else { return }
+        if let streaming {
+            wantsAudio = enabled
+            audioError = nil
+            audioEnabled = enabled
+            if enabled {
+                streaming.streamAudio.start { [weak self, weak streaming] message in
+                    guard let self, let streaming, self.streaming === streaming else { return }
+                    self.audioEnabled = false
+                    self.updateVolumeRoute(streaming)
+                    self.audioError = message
+                }
+            } else { streaming.streamAudio.stop() }
+            updateVolumeRoute(streaming)
+            return
+        }
+        guard session != nil else { return }
         wantsAudio = enabled
         let expected = revision
         audioError = nil
@@ -411,7 +518,7 @@ final class IOSMirrorModel: ObservableObject {
             if enabled { attachHID(streaming) }
             else {
                 if dimmed || changingBrightness { _ = streaming.setDimmed(false) }
-                streaming.cancelInput(); endTyping(); streaming.endKeyboard()
+                streaming.cancelInput(); streaming.endKeyboard()
                 hid = nil; _ = stopControl()
             }
             return
@@ -429,6 +536,7 @@ final class IOSMirrorModel: ObservableObject {
                 do {
                     try await controller.connect(device: device, repair: repair, releasing: releasing) { [weak self] in
                         guard let self, self.controlRevision == expected else { return }
+                        self.route = .hidFailed
                         self.controlError = "免签控制已断开，USB 画面保持只读。"
                         self.stopControl()
                     }
@@ -438,6 +546,7 @@ final class IOSMirrorModel: ObservableObject {
                 } catch {
                     if let self, self.controlRevision == expected {
                         self.controlError = error.localizedDescription
+                        self.route = .hidFailed
                         self.repairOption = error as? IOSDeveloperImage
                         self.streamConflict = error as? IOSHIDStreamConflict
                     }
@@ -449,6 +558,17 @@ final class IOSMirrorModel: ObservableObject {
             }
             return
         }
+        connectWDA(for: device, scanner: scanner)
+    }
+
+    // Never launch or install WDA as a side effect of an unsuccessful HID probe.
+    func connectWDA(for device: Device, scanner: DeviceScanner) {
+        guard showsWDA, streaming == nil, frameSize != nil, !controlEnabled, !controlBusy else { return }
+        if route == .hidFailed { route = .wdaFallback }
+        controlError = nil
+        streamConflict = nil
+        repairOption = nil
+        let expected = controlRevision
         controlBusy = true
         let signing = WDASettings.signing(device)
         connecting = Task { [weak self] in
@@ -470,7 +590,10 @@ final class IOSMirrorModel: ObservableObject {
                     await controller.disconnect()
                 }
             } catch {
-                if let self, self.controlRevision == expected { self.controlError = error.localizedDescription }
+                if let self, self.controlRevision == expected {
+                    if self.route == .wdaFallback { self.route = .hidFailed }
+                    self.controlError = error.localizedDescription
+                }
             }
             self?.connecting = nil
             self?.controlBusy = false
@@ -488,11 +611,15 @@ final class IOSMirrorModel: ObservableObject {
         controller.onEvent = { [weak self, weak controller] event in
             guard let self, let controller else { return }
             if self.hid === controller { self.receive(event) }
-            else if self.streaming === controller, case .orientation = event { self.receive(event) }
+            else if self.streaming === controller {
+                if case .orientation = event { self.receive(event) }
+                if event == .volumeError || (self.typing && event == .keyboardError) { self.receive(event) }
+            }
         }
     }
 
     func attachHID(_ controller: IOSHIDControl) {
+        route = .automatic
         hid = controller
         controller.orientation = hidOrientation
         clipboard.connect(read: { [weak self] action, reply in
@@ -576,6 +703,7 @@ final class IOSMirrorModel: ObservableObject {
         changingBrightness = false
         copying = false
         controlRevision += 1
+        if route == .wdaFallback { route = .hidFailed }
         streamConflict = nil
         repairOption = nil
         connecting?.cancel()
@@ -729,7 +857,8 @@ private struct IOSMirrorView: View {
     }
 
     private var modeTitle: String {
-        if model.wireless { return model.controlEnabled ? "Wi-Fi · HID" : "Wi-Fi · 只读" }
+        if model.alternateUSB { return model.controlEnabled ? "USB · CoreDevice · HID" : "USB · CoreDevice" }
+        if model.wireless { return model.controlEnabled ? "Wi-Fi · HID" : (model.typing ? "Wi-Fi · 键盘" : "Wi-Fi · 只读") }
         guard model.controlEnabled else { return "USB · 只读" }
         return model.useHID ? "USB · HID" : "USB · WDA"
     }
@@ -740,7 +869,7 @@ private struct IOSMirrorView: View {
                 HStack {
                     Label(modeTitle, systemImage: "iphone")
                     controlSwitch
-                    if !model.coreVideo { audioSwitch }
+                    audioSwitch
                     Spacer()
                     MirrorWindowButtons(effects: effects).disabled(controller.transitioning)
                     Button("全屏") { controller.toggleFullScreen() }.disabled(controller.transitioning)
@@ -797,10 +926,18 @@ private struct IOSMirrorView: View {
                                 }
                             } else {
                                 Button("重试") { model.start(device) }
+                                usbRecoveryButton
                             }
                         }.padding(24)
                     } else if model.resolution == nil {
-                        ProgressView(model.releasingVideoStream ? "正在核对并释放占用的屏幕流…" : "正在连接 iPhone 画面…")
+                        if model.reconnectingUSB {
+                            VStack(spacing: 12) {
+                                ProgressView("USB 画面中断，正在自动重连…")
+                                usbRecoveryButton
+                            }
+                        } else {
+                            ProgressView(model.releasingVideoStream ? "正在核对并释放占用的屏幕流…" : "正在连接 iPhone 画面…")
+                        }
                     }
                 }
                 .environment(\.colorScheme, .dark)
@@ -843,13 +980,22 @@ private struct IOSMirrorView: View {
         }
         .sheet(isPresented: $settingsVisible) {
             WDASettings(device: device, scanner: scanner, connected: model.controlEnabled, managed: model.managed) {
-                model.setControl(true, for: device, scanner: scanner)
+                model.connectWDA(for: device, scanner: scanner)
             }
         }
         .onExitCommand {
             if model.typing { model.endTyping() }
             else if game.mode != .idle { game.exit() }
             else if controller.isFullScreen { controller.toggleFullScreen() }
+        }
+    }
+
+    @ViewBuilder private var usbRecoveryButton: some View {
+        if !model.wireless && model.settings.bitrate == 0 && !model.media.recording {
+            Button(model.alternateUSB ? "切回原生 USB" : "改用 USB CoreDevice") {
+                model.switchUSB(device)
+            }
+            .help("仅切换当前窗口，需要开发者服务，不修改保存的码率。")
         }
     }
 
@@ -867,7 +1013,7 @@ private struct IOSMirrorView: View {
         return VStack(alignment: .trailing, spacing: 6) {
             HStack {
                 controlSwitch
-                if !model.coreVideo { audioSwitch }
+                audioSwitch
                 Button("退出全屏") { controller.toggleFullScreen() }.disabled(controller.transitioning)
             }
             HStack { tools }
@@ -897,12 +1043,15 @@ private struct IOSMirrorView: View {
 
     @ViewBuilder private var tools: some View {
         MirrorMediaButtons(media: model.media, available: model.frameSize != nil)
+        if model.alternateUSB && model.frameSize != nil { usbRecoveryButton }
         Button { qualityVisible = true } label: { Image(systemName: "slider.horizontal.3") }
             .help("画质、帧率和码率").disabled(model.controlBusy || model.media.recording)
         if model.controlEnabled {
             Menu {
                 if model.useHID {
                     Button("唤醒 / 锁屏") { model.press(.power) }.keyboardShortcut("l", modifiers: .option)
+                    Button("音量加") { model.press(.volumeUp) }.keyboardShortcut(.upArrow, modifiers: .option)
+                    Button("音量减") { model.press(.volumeDown) }.keyboardShortcut(.downArrow, modifiers: .option)
                     Button("主页") { model.press(.home) }
                     Button("显示 / 隐藏软键盘") { model.press(.softwareKeyboard) }.keyboardShortcut("k", modifiers: .command)
                     Divider()
@@ -911,14 +1060,7 @@ private struct IOSMirrorView: View {
                 Button("控制中心") { model.panel(true) }
             } label: { Image(systemName: "switch.2") }.fixedSize().help("iPhone 系统操作")
         }
-        if !model.coreVideo && !model.controlEnabled && !model.canCancel {
-            Picker("控制方式", selection: $model.useHID) {
-                Text("WDA").tag(false)
-                Text("免签 HID").tag(true)
-            }.labelsHidden().frame(width: 108).disabled(model.controlBusy)
-                .help("免签 HID（实验）：需要兼容的 iOS 27 开发者服务、USB 信任和开发者模式。横屏方向自动识别，无需安装 WDA。")
-        }
-        if model.useHID, model.controlEnabled {
+        if model.canType {
             Button { model.toggleTyping() } label: {
                 Image(systemName: model.typing ? "keyboard.fill" : "keyboard")
                     .foregroundStyle(model.typing ? Color.accentColor : Color.primary)
@@ -926,6 +1068,8 @@ private struct IOSMirrorView: View {
             .keyboardShortcut("k", modifiers: .option)
             .accessibilityLabel(model.typing ? "关闭键盘输入" : "开启键盘输入")
             .help("键盘直输（⌥K）：先点击手机输入框，使用 iPhone 的硬件键盘布局。Esc 退出。")
+        }
+        if model.useHID, model.controlEnabled {
             MirrorClipboardMenu(clipboard: model.clipboard)
             Button { model.toggleBrightness() } label: {
                 Image(systemName: model.changingBrightness ? "hourglass" : model.dimmed ? "sun.max.fill" : "sun.min")
@@ -957,7 +1101,8 @@ private struct IOSMirrorView: View {
             Button("修复免签控制") { confirmRepair = true }.disabled(model.controlBusy)
         } else if model.canCancel && !model.repairing {
             Button("取消连接") { model.setControl(false, for: device, scanner: scanner) }
-        } else if !model.useHID {
+        }
+        if model.showsWDA && !model.canCancel {
             Button("WDA 设置") { settingsVisible = true }.disabled(model.controlBusy || model.frameSize == nil)
         }
         if model.controlEnabled && !model.useHID {
@@ -969,11 +1114,26 @@ private struct IOSMirrorView: View {
         }
     }
 
-    private var audioSwitch: some View {
+    @ViewBuilder private var audioSwitch: some View {
         Toggle("手机声音", isOn: Binding(get: { model.audioEnabled }, set: { model.setAudio($0) }))
             .toggleStyle(.switch).controlSize(.small)
             .disabled(model.frameSize == nil || model.audioBusy)
-            .help("默认在 Mac 播放 USB 声音。关闭最后一个窗口时，已开启的免签 HID 会尝试暂停媒体，不改变 iPhone 音量。")
+            .accessibilityLabel("手机声音")
+            .help(model.wireless ? "在 Mac 播放手机声音。可在旁边的扬声器菜单选择是否调低手机音量。" : "在 Mac 播放 USB 声音，不改变手机音量。CoreDevice 录屏只录画面。")
+        if model.wireless {
+            Menu {
+                Picker("声音输出", selection: Binding(get: { model.macOnly }, set: { model.setMacOnly($0) })) {
+                    Text("仅 Mac").tag(true)
+                    Text("手机和 Mac").tag(false)
+                }.pickerStyle(.inline)
+                Divider()
+                Text("仅 Mac 会调低手机音量，退出时尝试调回约一半。")
+            } label: {
+                Image(systemName: model.macOnly ? "speaker.wave.2" : "hifispeaker.2")
+            }.fixedSize()
+            .accessibilityLabel("声音输出")
+            .help(model.macOnly ? "仅 Mac：开始播放后自动调低手机音量。关闭声音或正常退出时尝试调回约一半。" : "手机和 Mac：保留手机外放，可自行调整手机音量。")
+        }
     }
 
     @ViewBuilder private var accessoryErrors: some View {
@@ -991,6 +1151,9 @@ private struct IOSMirrorView: View {
                     }
                 }
                 if let error = model.controlError { Text(error).textSelection(.enabled) }
+                if model.showsWDA && model.useHID && !model.controlBusy && model.streamConflict == nil {
+                    Text("重新开启鼠标控制可重试免签 HID，或在「WDA 设置」中连接。")
+                }
                 if model.streamConflict != nil {
                     HStack {
                         Button("重新检测") { model.setControl(true, for: device, scanner: scanner) }
@@ -1011,7 +1174,7 @@ private struct IOSMirrorView: View {
                 .toggleStyle(.switch).controlSize(.small)
                 .accessibilityLabel("允许鼠标控制")
                 .disabled(model.frameSize == nil || model.controlBusy)
-                .help(model.coreVideo ? "在当前 CoreDevice 投屏会话上启用键鼠操作。" : model.useHID ? "免签 HID：横竖屏实时拖动、长按、滚动和捏合；额外建立本地开发者音视频流，不保存或播放该流。" : "WDA：松开后回放拖动或长按；滚轮滑动，触控板捏合或 ⌘ + 滚轮缩放")
+                .help(model.coreVideo ? "在当前 CoreDevice 投屏会话上启用键鼠操作。" : model.useHID ? "免签 HID：横竖屏实时拖动、长按、滚动和捏合；USB 采集中断时自动切换到 CoreDevice 投屏。" : "WDA：松开后回放拖动或长按；滚轮滑动，触控板捏合或 ⌘ + 滚轮缩放")
             if model.controlBusy || model.sendingGesture { ProgressView().controlSize(.small) }
         }
     }

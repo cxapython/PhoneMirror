@@ -65,24 +65,57 @@ enum IOSVideoReader {
         }
         return buffer
     }
-    static func run(_ file: FileHandle, deliver: @escaping @Sendable (IOSMirrorSession.Event) -> Void) {
+    static func run(_ file: FileHandle, requestKeyframe: @escaping @Sendable () -> Void,
+                    audio: @escaping @Sendable (Data) -> Void = { _ in },
+                    deliver: @escaping @Sendable (IOSMirrorSession.Event) -> Void) {
         defer { try? file.close() }
-        let decoder = MirrorPixelDecoder()
+        var decoder = MirrorPixelDecoder()
         var stream = MirrorAnnexB(codec: .h265)
+        var lastDecoded = ProcessInfo.processInfo.systemUptime
+        var recoveringSince: TimeInterval?
         do {
             while true {
                 try autoreleasepool {
+                    // Only a fully read, length-delimited frame is safe to skip.
                     let header = try read(file, count: 4)
                     let size = header.reduce(0) { ($0 << 8) | Int($1) }
+                    if size & 0x8000_0000 != 0 {
+                        let length = size & 0x7fff_ffff
+                        guard length <= 4096 else { throw MirrorError.decode }
+                        audio(length == 0 ? Data() : try read(file, count: length))
+                        return
+                    }
                     let bytes = try read(file, count: size)
-                    let pts = Int64(ProcessInfo.processInfo.systemUptime * 1_000_000)
-                    guard let sample = try stream.sample(bytes, presentationTime: pts, config: false, key: false) else { return }
-                    let flags = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
-                    let key = flags?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool != true
-                    guard let frame = try decoder.displayFrame(sample, keyFrame: key), let image = frame.imageBuffer else { return }
-                    deliver(.frame(frame, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image)))
+                    let now = ProcessInfo.processInfo.systemUptime
+                    do {
+                        let pts = Int64(now * 1_000_000)
+                        if let sample = try stream.sample(bytes, presentationTime: pts, config: false, key: false) {
+                            let flags = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
+                            let key = flags?.first?[kCMSampleAttachmentKey_NotSync as String] as? Bool != true
+                            if let frame = try decoder.displayFrame(sample, keyFrame: key), let image = frame.imageBuffer {
+                                lastDecoded = now
+                                recoveringSince = nil
+                                deliver(.frame(frame, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image)))
+                                return
+                            }
+                        }
+                        // VideoToolbox may drop frames without throwing. Recover only
+                        // when new data arrives, not while a static display is silent.
+                        if now - lastDecoded < 1 { return }
+                    } catch { /* A damaged access unit can be skipped. */ }
+                    if recoveringSince == nil {
+                        // Keep VPS/SPS/PPS. A fresh decoder waits for random access.
+                        decoder = MirrorPixelDecoder()
+                        recoveringSince = now
+                        requestKeyframe()
+                    }
+                    if let recoveringSince, now - recoveringSince >= 10 { throw MirrorError.decode }
                 }
             }
-        } catch { deliver(.ended("iPhone 屏幕流中断或无法解码，请检查连接后重试。")) }
+        } catch MirrorError.decode {
+            deliver(.ended("Mac 无法解码 iPhone 的 HEVC 画面，请重试。"))
+        } catch {
+            deliver(.ended("iPhone 屏幕连接已断开，请检查设备和网络。"))
+        }
     }
 }

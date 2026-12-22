@@ -133,7 +133,16 @@ enum Release<'a> {
 }
 
 async fn release(server: &mut impl StreamServer, request: Release<'_>) -> Result<()> {
-    let Some(current) = Snapshot::inspect(&server.status().await?)? else {
+    let status = server.status().await?;
+    release_checked(server, request, &status).await
+}
+
+async fn release_checked(
+    server: &mut impl StreamServer,
+    request: Release<'_>,
+    status: &Value,
+) -> Result<()> {
+    let Some(current) = Snapshot::inspect(status)? else {
         return Ok(());
     };
     // stopAll is the only primitive. Never retry it after a client change.
@@ -166,11 +175,30 @@ pub struct OwnedStream {
 }
 
 impl OwnedStream {
-    pub async fn finish(mut self) {
-        let _ = timeout(
-            Duration::from_secs(2),
-            release(&mut self.display, Release::Closing(self.id)),
-        )
+    pub async fn finish(mut self, serial: &str, endpoints: &[String]) {
+        let _ = timeout(Duration::from_secs(3), async {
+            let closing = Release::Closing(self.id);
+            match timeout(Duration::from_secs(1), self.display.status()).await {
+                Ok(Ok(status)) => release_checked(&mut self.display, closing, &status).await,
+                _ => {
+                    // A dead tunnel cannot query or clean up its own stream. Reopen
+                    // only for the initial status check, never retry a stop request.
+                    if !endpoints.is_empty() {
+                        return Ok(());
+                    }
+                    // macOS temporarily removes the USB device when it changes from
+                    // screen capture to normal operation. Wait for the same serial.
+                    loop {
+                        sleep(Duration::from_millis(350)).await;
+                        if let Ok(mut link) = crate::Link::open(serial, endpoints).await
+                            && let Ok(mut display) = link.service::<Display>().await
+                        {
+                            return release(&mut display, closing).await;
+                        }
+                    }
+                }
+            }
+        })
         .await;
     }
 }

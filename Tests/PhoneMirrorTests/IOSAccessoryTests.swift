@@ -15,6 +15,88 @@ final class IOSAccessoryTests: XCTestCase {
         return tool
     }
 
+    @MainActor func testAutomaticHIDAndWDAVisibility() async throws {
+        let model = IOSMirrorModel(pendingRelease: nil)
+        func device(_ version: String?) -> Device {
+            Device(platform: .ios, serial: "fixture", name: "fixture", model: nil,
+                   systemVersion: version, connection: .offline, hint: nil)
+        }
+        for (version, wireless, wda) in [("26.7", false, true), ("27.0", false, false),
+                                         ("26.7", true, false), (nil, false, false)] {
+            model.start(device(version), wireless: wireless)
+            XCTAssertEqual(model.showsWDA, wda)
+            XCTAssertEqual(model.useHID, !wda)
+            XCTAssertFalse(model.controlEnabled)
+            await model.stop()?.value
+        }
+        model.updateFrameSize(CGSize(width: 200, height: 400))
+        model.connectWDA(for: device(nil), scanner: DeviceScanner())
+        XCTAssertFalse(model.controlBusy)
+        model.setControl(true, for: device(nil), scanner: DeviceScanner())
+        for _ in 0..<50 where model.controlBusy { await Task.yield() }
+        XCTAssertTrue(model.showsWDA)
+        XCTAssertTrue(model.useHID)
+        XCTAssertFalse(model.controlEnabled)
+        XCTAssertNotNil(model.controlError)
+        let controller = IOSHIDControl()
+        let tool = try sink()
+        try await controller.start(helper: tool, serial: "fixture") {}
+        model.attachHID(controller)
+        XCTAssertFalse(model.showsWDA)
+        XCTAssertTrue(model.controlEnabled)
+        await model.stop()?.value
+    }
+
+    @MainActor func testSharedStreamKeyboardDoesNotEnableMouseOrWDA() async throws {
+        let tool = try sink(), hid = IOSHIDControl(), model = IOSMirrorModel(pendingRelease: nil)
+        try await hid.start(helper: tool, serial: "fixture") {}
+        model.attachStream(hid, filter: IOSVideoFilter(IOSVideoSettings()))
+        model.updateFrameSize(CGSize(width: 200, height: 400))
+        XCTAssertTrue(model.canType)
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, characters: "a", charactersIgnoringModifiers: "a",
+            isARepeat: false, keyCode: 0))
+        XCTAssertFalse(model.handleKeyboard(key))
+        model.toggleTyping()
+        XCTAssertTrue(model.handleKeyboard(key))
+        XCTAssertFalse(model.controlEnabled)
+        XCTAssertFalse(model.showsWDA)
+        hid.onEvent?(.keyboardError)
+        XCTAssertFalse(model.typing)
+        XCTAssertNotNil(model.controlError)
+        await model.stop()?.value
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
+        XCTAssertEqual(bytes, Data([0x30, 4]) + Data(count: 7) + Data([0x33]) + Data(count: 8))
+    }
+
+    @MainActor func testWiFiOutputPreferenceAndVolumeMessages() async throws {
+        let phone = Device(platform: .ios, serial: UUID().uuidString, name: "fixture", model: nil,
+                           systemVersion: "27", connection: .offline, hint: nil)
+        let key = "ios.dualAudio." + phone.id.lowercased()
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let model = IOSMirrorModel(pendingRelease: nil)
+        model.start(phone, wireless: true)
+        XCTAssertTrue(model.macOnly)
+        model.setMacOnly(false)
+        await model.stop()?.value
+        model.start(phone, wireless: true)
+        XCTAssertFalse(model.macOnly)
+        await model.stop()?.value
+        let tool = try sink(), controller = IOSHIDControl()
+        try await controller.start(helper: tool, serial: "fixture") {}
+        model.attachStream(controller, filter: IOSVideoFilter(IOSVideoSettings()))
+        controller.onEvent?(.volumeError)
+        XCTAssertNotNil(model.audioError)
+        XCTAssertFalse(model.controlEnabled)
+        XCTAssertTrue(controller.setMacOnly(true))
+        XCTAssertTrue(controller.setMacOnly(false))
+        await model.stop()?.value
+        XCTAssertFalse(controller.setMacOnly(true))
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: tool.path + ".frames"))
+        XCTAssertEqual(bytes, Data([0x39, 1]) + Data(count: 7) + Data([0x39]) + Data(count: 8))
+        XCTAssertEqual(IOSHIDEvent("VOLUME_ERROR"), .volumeError)
+    }
+
     @MainActor func testSystemButtonsDoNotInjectModifierKeystrokes() async throws {
         let tool = try sink(), hid = IOSHIDControl(), model = IOSMirrorModel(pendingRelease: nil)
         try await hid.start(helper: tool, serial: "test") {}

@@ -72,7 +72,7 @@ final class MirrorAudioRun: @unchecked Sendable {
 final class MirrorAudioPlayer: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
-    private let format: AVAudioFormat
+    let format: AVAudioFormat
     private let lock = NSLock()
     private var queuedFrames = 0
     private static let maximumQueuedFrames = 8192
@@ -89,17 +89,22 @@ final class MirrorAudioPlayer: @unchecked Sendable {
     }
 
     func enqueue(_ data: Data) throws {
-        guard engine.isRunning else { throw MirrorAudioError.output }
         let frames = data.count / MirrorAudioPCM.bytesPerFrame
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
+            throw MirrorAudioError.output
+        }
+        MirrorAudioPCM.fill(buffer, with: data)
+        try enqueue(buffer)
+    }
+
+    func enqueue(_ buffer: AVAudioPCMBuffer) throws {
+        guard engine.isRunning else { throw MirrorAudioError.output }
+        let frames = Int(buffer.frameLength)
         guard lock.withLock({
             guard queuedFrames + frames <= Self.maximumQueuedFrames else { return false }
             queuedFrames += frames
             return true
         }) else { return } // Drop frames rather than let delayed playback or memory usage build up.
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
-            throw MirrorAudioError.output
-        }
-        MirrorAudioPCM.fill(buffer, with: data)
         player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
             guard let self else { return }
             self.lock.withLock { self.queuedFrames -= frames }

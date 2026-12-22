@@ -308,7 +308,7 @@ struct DeviceWindow: View {
             .buttonStyle(.borderedProminent).controlSize(.large).fixedSize()
             .accessibilityLabel("开始投屏").keyboardShortcut(.return, modifiers: .command)
             .disabled(device.connection != .connected)
-            .help(device.platform == .ios ? "原生 USB 投屏，可选 WDA 或实验性免签 HID 控制" : "在 Mac 上实时查看 Android 画面，可选手动控制")
+            .help(device.platform == .ios ? "原生 USB 投屏，开启鼠标控制时自动检测免签 HID" : "在 Mac 上实时查看 Android 画面，可选手动控制")
         }
     }
 
@@ -435,7 +435,7 @@ private struct ToolsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("设备工具").font(.title2.bold())
-            Text("Android 使用 SDK Platform-Tools 的 adb；iOS 使用 libimobiledevice（含截图和日志），应用列表使用 ideviceinstaller，iOS 鼠标控制使用 iproxy 转发 WDA。PhoneMirror 会在常见安装位置自动查找，也可以手动选择。")
+            Text("Android 使用 SDK Platform-Tools 的 adb；iOS 使用 libimobiledevice（含截图和日志），应用列表使用 ideviceinstaller，仅在使用备用 WDA 控制时需要 iproxy 转发。PhoneMirror 会在常见安装位置自动查找，也可以手动选择。")
                 .foregroundStyle(.secondary)
             Divider()
             ForEach(DeviceModel.Tool.allCases) { tool in

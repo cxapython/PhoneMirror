@@ -24,6 +24,7 @@ public enum IOSHIDOrientation: Sendable {
 public final class IOSHIDControl {
     private static let recentKey = "mirror.hid.recentSessionIDs"
     private let process = Process()
+    public let streamAudio = IOSStreamAudio()
     private var writer: FileHandle?
     private var replies: FileHandle?
     private var readingClipboard = false
@@ -104,10 +105,16 @@ public final class IOSHIDControl {
         throw option
     }
 
+    // An unknown version still gets the real service check at connection time.
+    public nonisolated static func supportsVersion(_ device: Device) -> Bool {
+        guard let version = device.systemVersion?.split(separator: ".").first, let major = Int(version) else { return true }
+        return major >= 27
+    }
+
     public func connect(device: Device, repair: IOSDeveloperImage? = nil,
                         releasing: IOSHIDStreamConflict? = nil, onExit: @escaping @MainActor () -> Void) async throws {
         guard device.platform == .ios, device.connection == .connected, !device.serial.isEmpty else { throw Self.failure("USB") }
-        if let version = device.systemVersion?.split(separator: ".").first, let major = Int(version), major < 27 {
+        guard Self.supportsVersion(device) else {
             throw CommandError.failed("此实验模式需要 iOS 27 或更高版本的开发服务，请选择 WDA。")
         }
         let helper = try Self.executable()
@@ -180,7 +187,14 @@ public final class IOSHIDControl {
             let fd = fcntl(output.fileDescriptor, F_DUPFD_CLOEXEC, 0)
             guard fd >= 0 else { try? output.close(); await disconnect(); throw Self.failure("STREAM") }
             let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            DispatchQueue.global(qos: .userInteractive).async { IOSVideoReader.run(file, deliver: video) }
+            let request: @Sendable () -> Void = { [weak self] in
+                // Serialize recovery with gestures; never interleave two socket records.
+                DispatchQueue.main.async { [weak self] in _ = self?.send(Data([0x38]) + Data(count: 8)) }
+            }
+            let audio = streamAudio
+            DispatchQueue.global(qos: .userInteractive).async {
+                IOSVideoReader.run(file, requestKeyframe: request, audio: { audio.offer($0) }, deliver: video)
+            }
         }
         replies = status.fileHandleForReading
         writer = output
@@ -317,6 +331,7 @@ public final class IOSHIDControl {
     public func selectAll() -> Bool { send(Data([0x36]) + Data(count: 8)) }
 
     public func disconnect() async {
+        streamAudio.stop()
         replies = nil
         onEvent = nil
         latestOrientation = nil
