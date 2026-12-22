@@ -52,10 +52,11 @@ Since **0.5.17**, direct connections that support audio forwarding try to play p
 | --- | --- | --- |
 | **Android 11+ · USB or Wi-Fi** | Defaults to Mac only. Press `⌥M` to toggle playback. | Requests a pause, then sets media volume to zero. Ringer and alarm volumes are unchanged. |
 | **iPhone · USB, automatic bitrate** | Plays on the Mac by default. Grant microphone access on first use. | Tries to pause if HID control is active. View-only and WDA modes do not send a pause command. |
-| **iPhone · Wi-Fi or USB with a custom bitrate** | CoreDevice streams video only. | Tries to pause if HID control is active. |
+| **iPhone · Wi-Fi** | Mac only by default, or phone and Mac. Recordings are video only. | Tries to return the volume to about half if lowered automatically. |
+| **iPhone · USB CoreDevice** | Phone Audio controls playback on the Mac. Recordings are video only. | Tries to pause if HID control is active. |
 | **iPhone · AirPlay** | Receives video and audio. | The iPhone manages playback. |
 
-> **Pausing an iPhone does not mute it.** PhoneMirror cannot set iPhone media volume to zero. Games and other apps that ignore pause requests may play through the phone speaker. Check the phone's media volume before disconnecting if you need silence.
+**iPhone Wi-Fi output**: The speaker menu next to Phone Audio saves the route per device. Mac Only waits at least three seconds for audible playback and sends 20 HID volume-down presses, independently of mouse control. Switching to Phone and Mac, disabling playback or closing normally tries to raise the volume by 10 steps. The original level cannot be read: even a previously silent phone may become audible. A lost connection can prevent restoration. Using PhoneMirror's volume keys cancels the current adjustment.
 
 **Android 13 over Wi-Fi:** On a physical phone, mirroring started in Mac-only mode. Closing the window set media volume to zero without changing ringer or alarm volumes. Mac playback worked again after reconnecting.
 
@@ -83,7 +84,7 @@ For video and audio only, click **AirPlay** on the Mac, then select the receiver
 | **USB mirror window** | Drag regular files from Finder, select an app that supports File Sharing, and confirm. Files go into the app's `Documents` directory. The transfer stops on a name conflict. For IPA files, use the LiveContainer import option in App Management. |
 | **Toolbar → Quality** (画质) | Save a maximum long edge, frame rate limit, and bitrate per device. The Mac scales video proportionally and caps the display frame rate. The bitrate sets the local recording target and is also requested from the phone, which may ignore it. Saving reconnects the session. |
 
-Wi-Fi and USB with a nonzero bitrate use CoreDevice. Both support only HID control without app signing (免签 HID) and carry no phone audio. For WDA or USB audio, connect by USB and set the bitrate to **Automatic** (自动).
+Wi-Fi and USB with a nonzero bitrate use CoreDevice. Phone Audio and direct typing (`⌥K`, `Esc` to exit) work independently of mouse control. With HID mouse control enabled, use the system menu or `⌥↑` / `⌥↓` to adjust the phone volume. To record audio, use native USB with **Automatic** (自动) bitrate.
 
 > **On-device checks:** USB tests covered CoreDevice video reception, decoding, scaling, and discovery of apps that support File Sharing. With the cable unplugged on iOS 27.2.1, tests covered Wi-Fi mirroring and reconnection, HID taps and drags, two-way automatic text sync, and screen dimming. File writes and some system shortcuts still need verification.
 
@@ -145,7 +146,7 @@ In the mirror window, enable **Allow Mouse Control** (允许鼠标控制) and op
 | --- | --- |
 | **View multiple devices** | Each phone opens in its own window. Pin it above other windows or switch to full screen. |
 | **Capture screen content** | Save a screenshot or copy it to the clipboard. Press `⌥C` to recognize and copy text from the current frame. |
-| **Record a session** | Click Record to start, then click it again to save a MOV. If the window receives phone audio, **Include Phone Audio** (同时录制手机声音) is checked by default in the save dialog. Uncheck it for video only. |
+| **Record a session** | Click Record to start, then click it again to save a MOV. If the window supports audio recording and receives phone audio, **Include Phone Audio** (同时录制手机声音) is checked by default in the save dialog. Uncheck it for video only. |
 | **Control Android** | Enable **Allow Mouse Control** to tap, drag, type, paste, and send navigation keys. Choose video quality and H.264 or H.265 encoding. |
 | **Manage devices** | Open device details for logs and installed apps. On Android, inspect UI nodes or install APKs. On iPhone, optionally import IPAs through LiveContainer. |
 
@@ -181,7 +182,7 @@ The panel also lets you hide the title bar separately. Appearance settings are s
 
 ### iPhone mouse control
 
-Leave control off to watch only. To tap or swipe, enable **Allow Mouse Control**. USB with default quality offers both methods below. Wireless mirroring always uses HID. AirPlay receives video and audio only.
+Leave control off to watch only. To tap or swipe, enable **Allow Mouse Control**. Native USB tries HID first. WDA Settings appears only for unsupported iOS versions or after a failed HID connection. Retry HID by enabling control again, or connect explicitly from WDA Settings. Wireless mirroring always uses HID. AirPlay receives video and audio only.
 
 | Method | Best for | Requirements |
 | --- | --- | --- |
@@ -275,7 +276,7 @@ Up to five simultaneous touches let you move, turn, and attack together. Switchi
 
 1. Play something audible on the phone. Check the Mac's output device and volume. Before recording, confirm that you hear phone audio in this window and select **Include Phone Audio** in the save dialog.
 2. **Android:** Check **Phone Audio** (手机声音) and other windows for the same phone. If dual playback only produces sound on the phone, switch to **Mac Only** (仅 Mac) and try again.
-3. **iPhone:** Connect by USB, set bitrate to **Automatic**, allow PhoneMirror in **System Settings → Privacy & Security → Microphone**, and enable **Phone Audio**. For wireless audio, use AirPlay.
+3. **iPhone:** Connect by USB, set bitrate to **Automatic**, allow PhoneMirror in **System Settings → Privacy & Security → Microphone**, and enable **Phone Audio**. For wireless audio, enable Phone Audio in the Wi-Fi mirror window or use AirPlay.
 
 </details>
 

@@ -2,6 +2,41 @@ import AVFoundation
 import CoreMediaIO
 import Foundation
 
+// One clock per USB capture. A silent AVFoundation session can still report isRunning.
+struct IOSUSBProgress {
+    enum Action { case wait, reconnect, failed }
+    private var opened: TimeInterval = 0
+    private var lastFrame: TimeInterval?
+    private var lastAudio: TimeInterval?
+    private var retries = 0
+
+    mutating func begin(at now: TimeInterval) {
+        opened = now
+        lastFrame = nil
+        lastAudio = nil
+    }
+
+    mutating func frame(at now: TimeInterval) {
+        if let lastFrame, now - lastFrame < 5, now - opened >= 30 { retries = 0 }
+        lastFrame = now
+    }
+
+    mutating func audio(at now: TimeInterval) { lastAudio = now }
+
+    mutating func check(at now: TimeInterval) -> Action {
+        // The phone may suppress unchanged pictures. A live audio tap is a heartbeat,
+        // but must never mask a missing first frame.
+        if let lastFrame {
+            let quiet = now - lastFrame
+            guard quiet >= 5 else { return .wait }
+            if let lastAudio, now - lastAudio < 5, quiet < 15 { return .wait }
+        } else if now - opened < 8 { return .wait }
+        guard retries < 2 else { return .failed }
+        retries += 1
+        return .reconnect
+    }
+}
+
 public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     public enum Event {
         /// The callback runs on the capture queue. Consume or drop the frame promptly.
@@ -20,7 +55,9 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
     }()
 
     private let queue = DispatchQueue(label: "com.cxapython.phonemirror.ios-mirror", qos: .userInitiated)
-    private let capture = AVCaptureSession()
+    private var capture = AVCaptureSession()
+    private var videoOutput: AVCaptureVideoDataOutput?
+    private var progress = IOSUSBProgress()
     private let serial: String
     private let callback: @Sendable (Event) -> Void
     private var discovery: AVCaptureDevice.DiscoverySession?
@@ -29,21 +66,22 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
     private var audioPreview: AVCaptureAudioPreviewOutput?
     private var observers: [NSObjectProtocol] = []
     private var stopped = false
-    private var receivedFrame = false
+    private let reconnecting: @Sendable () -> Void
 
-    public static func start(device: Device, callback: @escaping @Sendable (Event) -> Void) throws -> IOSMirrorSession {
+    public static func start(device: Device, reconnecting: @escaping @Sendable () -> Void = {}, callback: @escaping @Sendable (Event) -> Void) throws -> IOSMirrorSession {
         guard device.platform == .ios, device.connection == .connected else {
             throw CommandError.failed("请选择已连接并信任这台 Mac 的 iPhone。")
         }
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw CommandError.failed("请在 Mac「系统设置 → 隐私与安全性 → 相机」允许 PhoneMirror，然后重试。")
         }
-        let session = IOSMirrorSession(serial: device.serial, callback: callback)
+        let session = IOSMirrorSession(serial: device.serial, reconnecting: reconnecting, callback: callback)
         session.queue.async { session.discover(until: .now() + .seconds(8)) }
         return session
     }
 
-    private init(serial: String, callback: @escaping @Sendable (Event) -> Void) {
+    private init(serial: String, reconnecting: @escaping @Sendable () -> Void, callback: @escaping @Sendable (Event) -> Void) {
+        self.reconnecting = reconnecting
         self.serial = serial
         self.callback = callback
     }
@@ -117,39 +155,59 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
             capture.addInput(input)
             guard capture.canAddOutput(output) else { throw CommandError.failed("无法从该 iPhone 读取视频画面。") }
             capture.addOutput(output)
+            videoOutput = output
             output.setSampleBufferDelegate(self, queue: queue)
+            let current = capture
             let center = NotificationCenter.default
             observers = [
                 center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: nil) { [weak self] notification in
                     guard let self, let source = notification.object as? AVCaptureDevice,
                           Self.matches(source.uniqueID, serial: self.serial) else { return }
-                    self.end("iPhone 已断开；重新连接并解锁后可重试。")
+                    self.end(current, "iPhone 已断开；重新连接并解锁后可重试。")
                 },
                 center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: capture, queue: nil) { [weak self] notification in
                     let detail = (notification.userInfo?[AVCaptureSessionErrorKey] as? Error)?.localizedDescription
-                    self?.end(detail.map { "iPhone 投屏已停止：\($0)" } ?? "iPhone 投屏已停止。")
+                    self?.end(current, detail.map { "iPhone 投屏已停止：\($0)" } ?? "iPhone 投屏已停止。")
                 }
             ]
             capture.startRunning()
-            queue.asyncAfter(deadline: .now() + .seconds(8)) { [weak self] in
-                guard let self, !self.receivedFrame else { return }
-                self.finish("iPhone 没有返回画面。请解锁手机，关闭其他正在采集它的应用后重试。")
-            }
+            progress.begin(at: ProcessInfo.processInfo.systemUptime)
+            monitor(current)
         } catch {
             finish(error.localizedDescription)
         }
     }
 
+    private func monitor(_ current: AVCaptureSession) {
+        queue.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
+            guard let self, !self.stopped, self.capture === current else { return }
+            switch self.progress.check(at: ProcessInfo.processInfo.systemUptime) {
+            case .wait: self.monitor(current)
+            case .failed:
+                self.finish("USB 画面中断，自动重连未恢复。请解锁 iPhone 后重试，或改用 CoreDevice 投屏。")
+            case .reconnect:
+                self.reconnecting()
+                self.closeCapture()
+                self.capture = AVCaptureSession()
+                self.queue.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
+                    self?.discover(until: .now() + .seconds(8))
+                }
+            }
+        }
+    }
+
     public func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
-        if output === audioOutput { audioTap.offer(sample); return }
-        guard !stopped, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
-        receivedFrame = true
+        guard !stopped else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if output === audioOutput { progress.audio(at: now); audioTap.offer(sample); return }
+        guard output === videoOutput, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+        progress.frame(at: now)
         sample.markForImmediateDisplay()
         callback(.frame(sample, width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels)))
     }
 
-    private func end(_ message: String) {
-        queue.async { self.finish(message) }
+    private func end(_ current: AVCaptureSession, _ message: String) {
+        queue.async { if self.capture === current { self.finish(message) } }
     }
 
     public func setAudioPlayback(_ enabled: Bool) async throws -> MirrorMovieAudio? {
@@ -224,11 +282,15 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
     private func finish(_ message: String?) {
         guard !stopped else { return }
         stopped = true
+        closeCapture()
+        if let message { callback(.ended(message)) }
+    }
+
+    private func closeCapture() {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
-        for output in capture.outputs {
-            (output as? AVCaptureVideoDataOutput)?.setSampleBufferDelegate(nil, queue: nil)
-        }
+        videoOutput?.setSampleBufferDelegate(nil, queue: nil)
+        videoOutput = nil
         audioOutput?.setSampleBufferDelegate(nil, queue: nil)
         audioOutput = nil
         if capture.isRunning { capture.stopRunning() }
@@ -236,6 +298,5 @@ public final class IOSMirrorSession: NSObject, AVCaptureVideoDataOutputSampleBuf
         for output in capture.outputs { capture.removeOutput(output) }
         audioPreview = nil
         discovery = nil
-        if let message { callback(.ended(message)) }
     }
 }

@@ -59,7 +59,7 @@ struct IOSConnectionSheet: View {
                     Button("无线投屏") { dismiss(); open(device) }.buttonStyle(.borderedProminent)
                 }.padding(.vertical, 5)
             }.overlay { if paired.isEmpty { Text("暂无无线配对").foregroundStyle(.secondary) } }
-            Text("忘记只移除本机配对记录，不会关闭手机的无线调试。无线模式默认只读，不播放手机声音。")
+            Text("忘记只移除本机配对记录，不会关闭手机的无线调试。无线投屏可独立开关键盘输入和手机声音，鼠标控制默认关闭。")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 if busy { ProgressView().controlSize(.small) }
@@ -188,7 +188,7 @@ struct IOSVideoSheet: View {
                 }
                 Stepper(settings.mbps == 0 ? "码率 · 自动" : "码率 · \(settings.mbps) Mbps", value: $settings.mbps, in: 0...80)
             }
-            Text("长边和帧率由 Mac 调整。码率用于录屏，并向 CoreDevice 请求相应传输码率，设备可能忽略请求。\(wireless ? "" : "USB 设置非零码率时将改用 CoreDevice，需要免签 HID 开发服务，不支持 USB 声音或 WDA。")")
+            Text("长边和帧率由 Mac 调整。码率用于录屏，并向 CoreDevice 请求相应传输码率，设备可能忽略请求。\(wireless ? "" : "USB 设置非零码率时将改用 CoreDevice，需要免签 HID 开发服务，仅支持播放声音，不支持录音或 WDA。")")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("按设备保存。应用时将重新连接，需重新开启控制。").font(.caption)
             HStack {

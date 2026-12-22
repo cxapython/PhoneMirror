@@ -16,7 +16,7 @@ public enum IOSLandscapeMode: Hashable {
 public enum IOSHIDEvent: Equatable, Sendable {
     case orientation(IOSHIDOrientation?)
     case clipboardReady, clipboardError, keyboardError
-    case dimmed(Bool), brightnessError, buttonError
+    case dimmed(Bool), brightnessError, buttonError, volumeError
 
     init?(_ line: String) {
         switch line {
@@ -27,6 +27,7 @@ public enum IOSHIDEvent: Equatable, Sendable {
         case "CLIP_READY": self = .clipboardReady
         case "CLIP_ERROR": self = .clipboardError
         case "BUTTON_ERROR": self = .buttonError
+        case "VOLUME_ERROR": self = .volumeError
         case "KEYBOARD_ERROR": self = .keyboardError
         case "DIMMED": self = .dimmed(true)
         case "BRIGHTENED": self = .dimmed(false)
@@ -73,12 +74,16 @@ extension IOSHIDControl {
 
     public func pasteClipboard() -> Bool { send(Data([0x34]) + Data(count: 8)) }
 
+    public func setMacOnly(_ enabled: Bool) -> Bool {
+        send(Data([0x39, enabled ? 1 : 0]) + Data(count: 7))
+    }
+
     public func setDimmed(_ dim: Bool) -> Bool {
         send(Data([0x32, dim ? 1 : 0]) + Data(count: 7))
     }
 }
 
-public enum IOSDeviceButton: UInt8, Sendable { case power = 1, softwareKeyboard, home, pauseMedia }
+public enum IOSDeviceButton: UInt8, Sendable { case power = 1, softwareKeyboard, home, pauseMedia, volumeUp, volumeDown }
 
 extension IOSHIDControl {
     public func press(_ button: IOSDeviceButton) -> Bool {

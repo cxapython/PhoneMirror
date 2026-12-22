@@ -33,6 +33,31 @@ fn brightness_steps(dim: bool) -> (u64, usize) {
     if dim { (0x70, 16) } else { (0x6f, 4) }
 }
 
+// HID has relative keys only. Track successful presses, never a guessed original level.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VolumeMode {
+    MacOnly,
+    Restore,
+    Manual,
+}
+
+#[derive(Default)]
+struct VolumeSteps {
+    lowered: u8,
+}
+impl VolumeSteps {
+    fn plan(&mut self, mode: VolumeMode) -> (u64, u8) {
+        match mode {
+            VolumeMode::MacOnly => (0xea, 20 - self.lowered),
+            VolumeMode::Restore => (0xe9, std::mem::take(&mut self.lowered).min(10)),
+            VolumeMode::Manual => {
+                self.lowered = 0;
+                (0, 0)
+            }
+        }
+    }
+}
+
 impl Link {
     pub async fn watch_orientation(mut self) {
         let mut last = "";
@@ -114,6 +139,53 @@ impl Link {
         }
     }
 
+    // Separate service and task: a sequence of volume keys must not block RTP or touches.
+    pub async fn run_volume(mut self, mut changes: watch::Receiver<VolumeMode>) {
+        let mut steps = VolumeSteps::default();
+        loop {
+            let closing = changes.changed().await.is_err();
+            let mut mode = *changes.borrow_and_update();
+            if closing && mode != VolumeMode::Manual {
+                mode = VolumeMode::Restore;
+            }
+            let (usage, count) = steps.plan(mode);
+            if count != 0 {
+                let adjust = async {
+                    let mut keys = self.service::<IndigoHidClient<_>>().await?;
+                    for _ in 0..count {
+                        // Finish each key-up even when the user changes routes or closes the window.
+                        if !closing && changes.has_changed().unwrap_or(mode == VolumeMode::MacOnly)
+                        {
+                            return Ok::<_, Box<dyn std::error::Error>>(());
+                        }
+                        keys.send_button(0x0c, usage, ButtonState::Down).await?;
+                        sleep(Duration::from_millis(45)).await;
+                        keys.send_button(0x0c, usage, ButtonState::Up).await?;
+                        if mode == VolumeMode::MacOnly {
+                            steps.lowered += 1;
+                        }
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                    eprintln!(
+                        "{}",
+                        if mode == VolumeMode::MacOnly {
+                            "VOLUME_LOWERED"
+                        } else {
+                            "VOLUME_RESTORED"
+                        }
+                    );
+                    Ok(())
+                };
+                if !matches!(timeout(Duration::from_secs(4), adjust).await, Ok(Ok(()))) {
+                    eprintln!("VOLUME_ERROR");
+                }
+            }
+            if closing {
+                break;
+            }
+        }
+    }
+
     // Consumer brightness keys adjust the physical display, not video pixels.
     // There is no absolute brightness readback, so restore to a visible level.
     async fn brightness(&mut self, dim: bool, dimmed: &mut bool) -> Result<()> {
@@ -168,6 +240,8 @@ pub fn clipboard_reply(out: &mut impl Write, text: Option<&str>) -> std::io::Res
 
 pub enum Input {
     Touch([u8; 21]),
+    Keyframe,
+    MacOnly(bool),
     Keys(Vec<KeyboardUsage>),
     Clipboard(String),
     Dim(bool),
@@ -214,8 +288,14 @@ impl Input {
                 2 => 0xb8,
                 3 => 0x40,
                 4 => 0xb1, // Consumer Pause, never Play/Pause (0xcd).
+                5 => 0xe9,
+                6 => 0xea,
                 _ => return Err("BAD_INPUT".into()),
             }),
+            0x38 if frame[1..].iter().all(|&b| b == 0) => Self::Keyframe,
+            0x39 if frame[1] <= 1 && frame[2..].iter().all(|&b| b == 0) => {
+                Self::MacOnly(frame[1] == 1)
+            }
             0x36 => Self::Shortcut(0x04), // Command-A
             0..=2 | 0x80..=0x9f => Self::Touch(frame),
             _ => return Err("BAD_INPUT".into()),
@@ -259,7 +339,8 @@ impl Keyboard {
             let key = KeyboardUsage::new(key.into())?;
             hid.set_main_keyboard_usages(service, [command]).await?;
             sleep(Duration::from_millis(125)).await;
-            hid.set_main_keyboard_usages(service, [command, key]).await?;
+            hid.set_main_keyboard_usages(service, [command, key])
+                .await?;
             sleep(Duration::from_millis(125)).await;
             hid.set_main_keyboard_usages(service, [command]).await?;
             sleep(Duration::from_millis(125)).await;
@@ -294,13 +375,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keyframe_request_does_not_consume_the_next_touch() {
+        let mut bytes = [0; 18];
+        bytes[0] = 0x38;
+        bytes[9] = 1;
+        let mut pipe = bytes.as_slice();
+        assert!(matches!(Input::read(&mut pipe), Ok(Input::Keyframe)));
+        assert!(matches!(Input::read(&mut pipe), Ok(Input::Touch(_))));
+    }
+
+    #[test]
+    fn wifi_volume_requests_are_bounded_and_restore_once() {
+        let mut stream = [0x39, 1, 0, 0, 0, 0, 0, 0, 0, 0x39, 0, 0, 0, 0, 0, 0, 0, 0].as_slice();
+        assert!(matches!(Input::read(&mut stream), Ok(Input::MacOnly(true))));
+        assert!(matches!(
+            Input::read(&mut stream),
+            Ok(Input::MacOnly(false))
+        ));
+        assert!(Input::read(&mut [0x39, 2, 0, 0, 0, 0, 0, 0, 0].as_slice()).is_err());
+        assert!(Input::read(&mut [0x39, 1, 0, 0, 0, 0, 0, 0, 1].as_slice()).is_err());
+        let mut steps = VolumeSteps::default();
+        assert_eq!(steps.plan(VolumeMode::Restore).1, 0);
+        assert_eq!(steps.plan(VolumeMode::MacOnly), (0xea, 20));
+        steps.lowered = 20;
+        assert_eq!(steps.plan(VolumeMode::MacOnly).1, 0);
+        assert_eq!(steps.plan(VolumeMode::Restore), (0xe9, 10));
+        assert_eq!(steps.plan(VolumeMode::Restore).1, 0);
+        steps.lowered = 3;
+        assert_eq!(steps.plan(VolumeMode::Restore).1, 3);
+        steps.lowered = 20;
+        steps.plan(VolumeMode::Manual);
+        assert_eq!(steps.plan(VolumeMode::Restore).1, 0);
+    }
+
+    #[test]
     fn system_buttons_are_allowlisted() {
         let press = |action| Input::read(&mut &[0x37, action, 0, 0, 0, 0, 0, 0, 0][..]);
         assert!(matches!(press(1), Ok(Input::Button(0x30))));
         assert!(matches!(press(2), Ok(Input::Button(0xb8))));
         assert!(matches!(press(3), Ok(Input::Button(0x40))));
         assert!(matches!(press(4), Ok(Input::Button(0xb1))));
-        assert!(press(0).is_err() && press(5).is_err());
+        assert!(matches!(press(5), Ok(Input::Button(0xe9))));
+        assert!(matches!(press(6), Ok(Input::Button(0xea))));
+        assert!(press(0).is_err() && press(7).is_err());
     }
 
     #[test]

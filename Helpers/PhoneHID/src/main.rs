@@ -1,6 +1,6 @@
 //! Private one-device child of the mirror window. No host listener or installation.
 mod accessories;
-use accessories::{Input, Keyboard};
+use accessories::{Input, Keyboard, VolumeMode};
 mod transport;
 use transport::Link;
 mod video;
@@ -30,6 +30,8 @@ struct Session {
     hid: Hid,
     link: Link,
     picture: Option<video::Video>,
+    audio_feedback: Option<video::Feedback>,
+    video_feedback: Option<video::Feedback>,
 }
 
 async fn open(
@@ -82,24 +84,30 @@ async fn open(
     };
     let id = Uuid::new_v4();
     let call = || Uuid::new_v4().to_string().to_uppercase();
-    let sound = build_screen_audio_offer(&call(), &profile)?;
     let ssrc = Uuid::new_v4().as_u128() as u32;
     let picture = build_screen_video_offer(&call(), &profile, ssrc)?;
     let display = &mut owned.insert(streams::OwnedStream { display, id }).display;
-    // CoreDevice requires audio first. The USB viewer stays on AVFoundation.
-    display
-        .start_media_stream(build_start_audio_parameters(
-            &host,
-            audio.local_port(),
-            &peer,
-            50000,
-            sound,
-            140,
-            id,
-        ))
-        .await
-        .map_err(|_| "STREAM")?;
-    display
+    // In control-only mode AVFoundation already owns USB audio. Requesting it
+    // again can fail the entire handshake. Video mirrors don't require sound either.
+    let audio_reply = if rate.is_some() {
+        let sound = build_screen_audio_offer(&call(), &profile)?;
+        display
+            .start_media_stream(build_start_audio_parameters(
+                &host,
+                audio.local_port(),
+                &peer,
+                50000,
+                sound,
+                140,
+                id,
+            ))
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let audio_feedback = audio_reply.as_ref().and_then(video::Feedback::negotiated);
+    let video_reply = display
         .start_media_stream(build_start_video_parameters(
             &host,
             video.local_port(),
@@ -112,16 +120,19 @@ async fn open(
         ))
         .await
         .map_err(|_| "STREAM")?;
+    let mut video_feedback = video::Feedback::negotiated(&video_reply);
     let mut picture = rate.map(|rate| video::Video::new(ssrc, rate)).transpose()?;
+    if audio_reply.is_none()
+        && let Some(p) = &picture
+    {
+        p.audio(&[]);
+    }
     loop {
         let packet = video.recv().await?;
-        let data = packet.data;
-        if let Some(p) = &mut picture {
-            p.feed(&video, &data, packet.source_port).await?;
-        }
-        if !is_rtcp(&data)
-            && RtpPacket::parse(&data).is_some_and(|p| p.version == 2 && !p.payload.is_empty())
-        {
+        if let Some(rtp) = media_packet(&packet.data, 100, &mut video_feedback) {
+            if let Some(p) = &mut picture {
+                p.feed(&video, &rtp, packet.source_port).await?;
+            }
             break;
         }
     }
@@ -141,7 +152,29 @@ async fn open(
         hid,
         link,
         picture,
+        video_feedback,
+        audio_feedback,
     }))
+}
+
+fn media_packet<'a>(
+    data: &'a [u8],
+    kind: u8,
+    feedback: &mut Option<video::Feedback>,
+) -> Option<RtpPacket<'a>> {
+    if is_rtcp(data) {
+        return None;
+    }
+    let packet = RtpPacket::parse(data)?;
+    if packet.payload_type != kind
+        || packet.payload.is_empty()
+        || feedback
+            .as_mut()
+            .is_some_and(|report| !report.accept(&packet))
+    {
+        return None;
+    }
+    Some(packet)
 }
 
 // Legacy gestures: count and two xy pairs. Game frames: high bit, five-bit
@@ -196,23 +229,42 @@ fn read_input() -> tokio::sync::mpsc::Receiver<Input> {
     rx
 }
 
-async fn control(mut session: Session, mut rx: tokio::sync::mpsc::Receiver<Input>) -> Result<()> {
+async fn control(
+    mut session: Session,
+    mut rx: tokio::sync::mpsc::Receiver<Input>,
+    wifi: bool,
+) -> Result<()> {
     let mut active = Vec::new();
     let mut keyboard = Keyboard::default();
     let mut clipboard = tokio::task::JoinSet::new();
     let orientation = tokio::task::spawn_local(session.link.clone().watch_orientation());
     let (dim, changes) = tokio::sync::watch::channel(false);
     let brightness = tokio::task::spawn_local(session.link.clone().run_brightness(changes));
+    let (volume, routes) = tokio::sync::watch::channel(VolumeMode::Manual);
+    let volume_task =
+        wifi.then(|| tokio::task::spawn_local(session.link.clone().run_volume(routes)));
     println!("READY {}", session.id);
     let result:Result<()> = async {
-        let mut last = tokio::time::Instant::now();
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_report = std::time::Instant::now();
+        let mut last_packet = last_report;
         loop {
             tokio::select! {
                 frame=rx.recv()=>{
                     let record = match frame {
                         None => return Ok(()),
                         Some(Input::Touch(record)) => record,
+                        Some(Input::Keyframe) => {
+                            if let Some(p)=&mut session.picture {p.request_keyframe();}
+                            continue;
+                        }
+                        Some(Input::MacOnly(enabled)) => {
+                            let _ = volume.send(if enabled { VolumeMode::MacOnly } else { VolumeMode::Restore });
+                            continue;
+                        }
                         Some(Input::Button(code)) => {
+                            if matches!(code, 0xe9 | 0xea) { let _ = volume.send(VolumeMode::Manual); }
                             // Eject toggles the on-screen keyboard only with a hardware keyboard attached.
                             if code == 0xb8 && !matches!(timeout(Duration::from_secs(2), keyboard.ensure(&mut session.hid)).await, Ok(Ok(_))) {
                                 eprintln!("KEYBOARD_ERROR");
@@ -250,17 +302,38 @@ async fn control(mut session: Session, mut rx: tokio::sync::mpsc::Receiver<Input
                 _=clipboard.join_next(), if !clipboard.is_empty()=>{},
                 video=session.video.recv()=>{
                     let data=video?;
-                    if let Some(p)=&mut session.picture {p.feed(&session.video,&data.data,data.source_port).await?;}
-                    last=tokio::time::Instant::now();
+                    last_packet=std::time::Instant::now();
+                    if let Some(rtp)=media_packet(&data.data,100,&mut session.video_feedback) {
+                        if let Some(p)=&mut session.picture {p.feed(&session.video,&rtp,data.source_port).await?;}
+                    }
                 },
-                audio=session.audio.recv()=>{audio?;},
-                _=tokio::time::sleep_until(last+Duration::from_secs(15))=>return Err("STREAM".into()),
+                audio=session.audio.recv()=>{
+                    let data=audio?;
+                    if let Some(rtp)=media_packet(&data.data,101,&mut session.audio_feedback) {
+                        if let Some(p)=&session.picture {p.audio(rtp.payload);}
+                    }
+                },
+                _=tick.tick()=>{
+                    let now=std::time::Instant::now();
+                    // A static screen can stop producing pictures while RTCP is still live.
+                    if now.duration_since(last_packet)>=Duration::from_secs(15) { return Err("STREAM".into()); }
+                    let report=now.duration_since(last_report)>=Duration::from_secs(1);
+                    let key=session.picture.as_mut().is_some_and(|p| p.needs_keyframe(now, report));
+                    if report {
+                        last_report=now;
+                        if let Some(f)=&mut session.audio_feedback {let _ = f.send(&session.audio,false).await;}
+                    }
+                    if report || key {
+                        if let Some(f)=&mut session.video_feedback {f.send(&session.video,key).await?;}
+                    }
+                },
             }
         }
     }.await;
     orientation.abort();
     clipboard.abort_all();
     drop(dim);
+    drop(volume);
     if !active.is_empty() {
         let up = decode(&[0; 9], &active)?;
         let _ = timeout(
@@ -271,6 +344,9 @@ async fn control(mut session: Session, mut rx: tokio::sync::mpsc::Receiver<Input
     }
     keyboard.close(&mut session.hid).await;
     let _ = brightness.await;
+    if let Some(task) = volume_task {
+        let _ = task.await;
+    }
     result
 }
 
@@ -401,7 +477,11 @@ async fn main() -> std::process::ExitCode {
     let result = match opened {
         Ok(Ok(Some(session))) => {
             tokio::task::LocalSet::new()
-                .run_until(control(session, input.expect("control input")))
+                .run_until(control(
+                    session,
+                    input.expect("control input"),
+                    !endpoints.is_empty(),
+                ))
                 .await
         }
         Ok(Ok(None)) => {
@@ -416,7 +496,7 @@ async fn main() -> std::process::ExitCode {
         Err(_) => Err("TIMEOUT".into()),
     };
     if let Some(stream) = owned {
-        stream.finish().await;
+        stream.finish(&args[2], endpoints).await;
     }
     if let Err(e) = result {
         let reason = e.to_string();
